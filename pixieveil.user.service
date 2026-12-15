@@ -1,0 +1,23 @@
+[Unit]
+Description=PixieVeil DICOM anonymization server (user service)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs from /opt/PixieVeil as the invoking user, using the .python venv.
+# Install with:
+#   systemctl --user link /opt/PixieVeil/pixieveil.user.service
+#   systemctl --user enable --now pixieveil.user
+#   sudo loginctl enable-linger $USER      # start at boot without a login session
+WorkingDirectory=/opt/PixieVeil
+ExecStart=/opt/PixieVeil/.python/bin/python3 /opt/PixieVeil/pixieveil.py --pidfile /opt/PixieVeil/data/pixieveil.pid
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pixieveil
+
+[Install]
+WantedBy=default.target
