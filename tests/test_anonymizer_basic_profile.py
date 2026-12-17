@@ -180,3 +180,14 @@ def test_profile_owned_top_level_fields_follow_the_profile():
     a.anonymize(ds)
     assert str(ds.PatientName).startswith("ANON-")
     assert ds.InstitutionName == "DEID_CENTER"
+
+
+def test_instance_uids_are_not_cached():
+    a = _anonymize("gdpr")
+    before = len(a._pseudonym_map)
+    for i in range(50):
+        ds = Dataset()
+        ds.SOPInstanceUID = f"1.2.3.999.5{i}"
+        a.anonymize(ds)
+    assert len(a._pseudonym_map) == before
+    assert a.instance_uid("1.2.3.4") == a.instance_uid("1.2.3.4")

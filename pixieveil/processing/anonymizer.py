@@ -641,12 +641,13 @@ class Anonymizer:
     def instance_uid(self, original_uid: str) -> str:
         """Keyed, deterministic replacement for an instance UID that has no
         profile strategy of its own (SOP Instance, Irradiation Event, ...)."""
+        if not self._legacy_unkeyed:
+            # deterministic: no cache, which would grow with every image the
+            # long-running server ever sees
+            return f"2.25.{int(self._mac(b'inst', original_uid)[:32], 16)}"
         key = "inst:" + original_uid
         if key not in self._pseudonym_map:
-            if self._legacy_unkeyed:
-                self._pseudonym_map[key] = self.generate_new_uid()
-            else:
-                self._pseudonym_map[key] = f"2.25.{int(self._mac(b'inst', original_uid)[:32], 16)}"
+            self._pseudonym_map[key] = self.generate_new_uid()
         return self._pseudonym_map[key]
 
     def _map_any_uid(self, keyword: str, original: str) -> str:

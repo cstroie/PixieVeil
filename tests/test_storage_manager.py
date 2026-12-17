@@ -1241,3 +1241,48 @@ def test_tree_bytes_sums_regular_files_recursively(tmp_path):
     (tmp_path / "link").symlink_to(tmp_path / "x")  # not double-counted
     assert _tree_bytes(tmp_path) == 8
     assert _tree_bytes(tmp_path / "missing") == 0
+
+
+class TestRhythmZipBurnedIn:
+    def test_flagged_ct_slice_is_left_out_of_the_rhythm_zip(self, storage_manager):
+        sm = storage_manager
+        d = sm.base_path / "0001"
+        write_minimal_dicom(d / "0001" / "ok.dcm", SOPClassUID=CTImageStorage)
+        write_minimal_dicom(d / "0001" / "flagged.dcm", SOPClassUID=CTImageStorage,
+                            BurnedInAnnotation="YES")
+        exclude = sm._rhythm_zip_exclude({"0002"})
+        assert exclude(d / "0001" / "ok.dcm") is False
+        assert exclude(d / "0001" / "flagged.dcm") is True
+        assert exclude(d / "0002" / "anything.dcm") is True
+
+
+class TestHeadDetectionEndToEnd:
+    """process_image() under the real `rhythm` profile blanks the
+    description; the defacer must still see the head from the hints."""
+
+    def test_rhythm_profile_head_scan_with_empty_body_part(self, tmp_path):
+        from pathlib import Path as _P
+        from pixieveil.config import Settings as _S
+        settings = _S.load(_P(__file__).resolve().parents[1] / "config" / "settings.example.yaml")
+        settings.anonymization["profile"] = "rhythm"
+        settings.storage.update({"base_path": str(tmp_path / "data"),
+                                 "temp_path": str(tmp_path / "tmp"),
+                                 "export_path": str(tmp_path / "export")})
+        settings.storage.pop("remote_storage", None)
+        settings.logging["anontrail"] = str(tmp_path / "trail.jsonl")
+        sm = StorageManager(settings)
+        raw = tmp_path / "in.dcm"
+        write_minimal_dicom(raw, SOPClassUID=CTImageStorage, StudyInstanceUID="1.2.3.40",
+                            SeriesInstanceUID="1.2.3.41", PatientID="P1",
+                            BodyPartExamined="", SeriesDescription="Cerebral 5.0 H31s")
+        sm.process_image(raw, "img-1")
+
+        study_dir = sm.base_path / "0001"
+        stored = next(study_dir.rglob("*.dcm"))
+        assert not str(getattr(read_dicom(stored), "SeriesDescription", "") or "")
+        sm._exam_hints.clear()            # force the on-disk .exam_hints.json path
+
+        sm._deface_study("1.2.3.40", 1, study_dir, classify_only=True)
+
+        sc = sm.study_manager.get_sidecar_by_number(1)
+        assert [rec.is_head for rec in sc.series.values()] == [True]

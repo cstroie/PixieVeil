@@ -70,3 +70,28 @@ def test_processing_an_image_logs_no_original_identifiers(storage_manager, tmp_p
     assert "1.2.3.4.5.6.7.888" not in text
     assert "PATIENT-ID-424242" not in text
     assert "Doe" not in text
+
+
+def test_lookup_query_never_reaches_the_log(tmp_path, caplog):
+    from .conftest import make_settings
+    from .test_dashboard import _calls, make_dashboard
+    d = make_dashboard(make_settings(tmp_path))
+    with caplog.at_level(logging.DEBUG):
+        _calls(d, ("GET", "/api/lookup?q=PATIENT-ID-777", {}))
+    # TestServer uses aiohttp's default access logger; production runs
+    # QuerylessAccessLogger (tested below), so check the app's own records.
+    app_text = "\n".join(r.getMessage() for r in caplog.records
+                         if r.name != "aiohttp.access")
+    assert "PATIENT-ID-777" not in app_text
+    assert "action=lookup" in app_text
+
+
+def test_access_log_drops_query_strings(caplog):
+    from types import SimpleNamespace
+    from pixieveil.dashboard.server import QuerylessAccessLogger
+    log = logging.getLogger("aiohttp.access.test")
+    req = SimpleNamespace(remote="10.0.0.1", method="GET", path="/api/lookup",
+                          path_qs="/api/lookup?q=PATIENT-ID-888")
+    with caplog.at_level(logging.INFO, logger="aiohttp.access.test"):
+        QuerylessAccessLogger(log, "").log(req, SimpleNamespace(status=200), 0.01)
+    assert "/api/lookup" in caplog.text and "PATIENT-ID-888" not in caplog.text

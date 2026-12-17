@@ -25,8 +25,10 @@ from urllib.parse import quote, urlparse
 
 import yaml
 from aiohttp import web
+from aiohttp.abc import AbstractAccessLogger
 
 import pixieveil
+from pixieveil.redact import uid_ref
 from pixieveil.auth import user_store as user_store_mod
 from pixieveil.auth.sessions import COOKIE_NAME, SessionSigner, load_or_create_secret
 from pixieveil.auth.user_store import User, UserStore, UserStoreError
@@ -40,6 +42,16 @@ from pixieveil.storage.storage_manager import StorageManager
 from pixieveil.storage import correspondence
 
 logger = logging.getLogger(__name__)
+
+
+class QuerylessAccessLogger(AbstractAccessLogger):
+    """aiohttp access log without query strings: ``/api/lookup?q=<PatientID>``
+    and similar searches must not land in the application log."""
+
+    def log(self, request, response, time):  # type: ignore[override]
+        self.logger.info('%s "%s %s" %s %.3fs', request.remote, request.method,
+                         request.path, response.status, time)
+
 
 # Reachable without logging in. Everything else needs a session or token.
 _PUBLIC_PATHS = frozenset({"/login", "/health", "/static/theme.css", "/static/common.js"})
@@ -1207,8 +1219,9 @@ class Dashboard:
         if not q and not everything:
             raise web.HTTPBadRequest(text=json.dumps({"error": "q or all=1 required"}),
                                      content_type="application/json")
-        logger.info("Audit: user=%s action=lookup query=%r all=%s",
-                    self._actor(request), q, everything)
+        # The query is usually an original PatientID: log a one-way ref only.
+        logger.info("Audit: user=%s action=lookup query=%s all=%s",
+                    self._actor(request), uid_ref(q) if q else "-", everything)
         if everything:
             rows = await asyncio.to_thread(correspondence.all_rows, sm.base_path)
         else:
@@ -1310,7 +1323,7 @@ class Dashboard:
                 "or bind ip: 127.0.0.1", host or "every interface")
 
         # Create runner and site
-        self.runner = web.AppRunner(self.app)
+        self.runner = web.AppRunner(self.app, access_log_class=QuerylessAccessLogger)
         await self.runner.setup()
         self.site = web.TCPSite(
             self.runner,

@@ -1985,6 +1985,18 @@ class StorageManager:
             self._series_head_cache[key] = (sig, ds)
         return first, ds
 
+    def _rhythm_zip_exclude(self, excluded_series: set) -> Callable[[Path], bool]:
+        """RHYTHM ZIP filter: the non-CT series, plus any single file that
+        may carry burned-in PHI (``BurnedInAnnotation=YES`` on a CT slice,
+        etc. — see ``_burned_in_export_exclude``)."""
+        burned = self._burned_in_export_exclude()
+
+        def exclude(path: Path) -> bool:
+            if path.parent.name in excluded_series:
+                return True
+            return burned is not None and burned(path)
+        return exclude
+
     def _rhythm_excluded_series_sync(self, study_dir: Path) -> set:
         """Series-folder names under *study_dir* to leave out of a RHYTHM
         upload: every series whose representative object is not a CT image
@@ -2239,7 +2251,7 @@ class StorageManager:
         self.export_path.mkdir(parents=True, exist_ok=True)
         built = self.zip_manager.create_zip_sync(
             f"{study_number:04d}", self.export_path, source_dir=study_dir,
-            exclude=lambda p: p.parent.name in excluded,
+            exclude=self._rhythm_zip_exclude(excluded),
         )
         if built is None:
             logger.warning("Export: failed to build ZIP for study %04d", study_number)
@@ -2363,7 +2375,7 @@ class StorageManager:
             )
             zip_path = await self.zip_manager.create_zip(
                 f"{study_number:04d}", self.export_path, source_dir=study_dir,
-                exclude=lambda p: p.parent.name in excluded,
+                exclude=self._rhythm_zip_exclude(excluded),
             )
             if not zip_path:
                 with self.lock:
