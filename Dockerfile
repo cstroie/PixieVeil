@@ -49,7 +49,8 @@ COPY pixieveil.py install.py ./
 COPY config ./config
 COPY integrations ./integrations
 RUN rm -f config/settings.yaml config/users.yaml config/protocols.yaml \
-          config/rhythm_protocols.yaml config/.session_secret config/.setup_* config/*.bak* \
+          config/rhythm_protocols.yaml config/.session_secret config/.pseudonym_key \
+          config/.setup_* config/*.bak* \
  && mkdir -p data && chown -R pixieveil:pixieveil /app/config /app/data
 
 USER pixieveil

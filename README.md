@@ -292,8 +292,8 @@ Each field in a profile can use one of these transformation strategies:
 |---|---|---|
 | `KEEP` | `PatientAge: KEEP` | Retain the original value without modification |
 | `CLEAR` or `null` | `PatientBirthDate: CLEAR` | Set the field to an empty string |
-| `PSEUDO` | `PatientID: PSEUDO` | Replace with a deterministic pseudonym (hash-based; same original value always produces the same pseudonym across all files and sessions) |
-| `PSEUDOUID` | `StudyInstanceUID: PSEUDOUID` | As `PSEUDO`, but produces a DICOM-conformant UID; preserves study/series hierarchy (same original UID → same mapped UID across all files in the study) |
+| `PSEUDO` | `PatientID: PSEUDO` | Replace with a deterministic pseudonym: HMAC-SHA256 of the value under a per-deployment secret key (`config/.pseudonym_key`, created on first start, mode 0600), 16 hex characters. Same value → same pseudonym across files and sessions, but it can't be reversed by hashing candidate IDs without the key. Back the key up with the anontrail |
+| `PSEUDOUID` | `StudyInstanceUID: PSEUDOUID` | As `PSEUDO` (keyed), but produces a DICOM-conformant `2.25.` UID; preserves study/series hierarchy (same original UID → same mapped UID across all files in the study) |
 | `NEWUID` | `StudyInstanceUID: NEWUID` | Generate a fresh random DICOM UID; consistent within a processing session but may differ across sessions |
 | Literal string | `PatientName: ANON` or `InstitutionName: DEID_CENTER` | Replace all instances with the specified fixed text |
 
@@ -467,4 +467,4 @@ The CT-DEFACE tool is described in:
 
 > Mahmutoglu MA, Rastogi A, Schell M, Foltyn-Dumitru M, Baumgartner M, Maier-Hein KH, Deike-Hofmann K, Radbruch A, Bendszus M, Brugnara G, Vollmuth P. Deep learning-based defacing tool for CT angiography: CTA-DEFACE. *Eur Radiol Exp.* 2024;8(1):111. doi:10.1186/s41747-024-00510-9
 
-**Anonymization profiles** are inspired by [dicom_anonymization](https://github.com/jsfakian/dicom_anonymization) by jsfakian (MIT License), which introduced the JSON-profile approach, deterministic salt-based pseudonymisation, and the GDPR-strict profile concept adopted here.
+**Anonymization profiles** are inspired by [dicom_anonymization](https://github.com/jsfakian/dicom_anonymization) by jsfakian (MIT License), which introduced the JSON-profile approach, deterministic salted pseudonymisation (implemented here as a keyed HMAC), and the GDPR-strict profile concept adopted here.

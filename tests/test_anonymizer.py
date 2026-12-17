@@ -78,12 +78,56 @@ class TestGeneratePseudonym:
         a = make_anonymizer()
         assert a.generate_pseudonym("Doe^John") != a.generate_pseudonym("Smith^Jane")
 
-    def test_format_is_eight_uppercase_hex_chars(self):
+    def test_format_is_sixteen_uppercase_hex_chars(self):
         a = make_anonymizer()
         pseudonym = a.generate_pseudonym("Doe^John")
-        assert len(pseudonym) == 8
+        assert len(pseudonym) == 16
         assert pseudonym == pseudonym.upper()
         int(pseudonym, 16)  # raises ValueError if not valid hex
+
+    def test_not_an_unkeyed_hash(self):
+        # the old scheme — sha256(value)[:8] — is reversible by brute force
+        import hashlib
+        a = make_anonymizer()
+        unkeyed = hashlib.sha256(b"Doe^John").hexdigest().upper()
+        assert not unkeyed.startswith(a.generate_pseudonym("Doe^John")[:8])
+
+    def test_stable_across_instances_with_the_same_key(self):
+        assert make_anonymizer().generate_pseudonym("X1") == \
+            make_anonymizer().generate_pseudonym("X1")
+
+    def test_different_key_gives_different_pseudonym(self, tmp_path):
+        a = make_anonymizer()
+        settings = Settings(anonymization={
+            "profile": "test", "profiles": {"test": dict(_DEFAULT_PROFILE)},
+            "pseudonym_key_file": str(tmp_path / "other.key")})
+        assert Anonymizer(settings).generate_pseudonym("X1") != a.generate_pseudonym("X1")
+
+    def test_key_file_created_owner_only(self, tmp_path):
+        import stat
+        key = tmp_path / "k" / ".pseudonym_key"
+        Anonymizer(Settings(anonymization={
+            "profile": "test", "profiles": {"test": dict(_DEFAULT_PROFILE)},
+            "pseudonym_key_file": str(key)}))
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+        assert len(key.read_bytes()) >= 32
+
+    def test_truncated_key_file_is_an_error_not_replaced(self, tmp_path):
+        key = tmp_path / ".pseudonym_key"
+        key.write_bytes(b"short")
+        with pytest.raises(ValueError):
+            Anonymizer(Settings(anonymization={
+                "profile": "test", "profiles": {"test": dict(_DEFAULT_PROFILE)},
+                "pseudonym_key_file": str(key)}))
+        assert key.read_bytes() == b"short"
+
+    def test_legacy_unkeyed_mode(self):
+        import hashlib
+        settings = Settings(anonymization={
+            "profile": "test", "profiles": {"test": dict(_DEFAULT_PROFILE)},
+            "legacy_unkeyed_pseudonyms": True})
+        assert Anonymizer(settings).generate_pseudonym("X1") == \
+            hashlib.sha256(b"X1").hexdigest()[:8].upper()
 
 
 class TestGeneratePseudonymUid:
@@ -94,6 +138,13 @@ class TestGeneratePseudonymUid:
     def test_deterministic_for_same_input(self):
         a = make_anonymizer()
         assert a.generate_pseudonym_uid("1.2.3.4") == a.generate_pseudonym_uid("1.2.3.4")
+
+    def test_valid_uid_length_and_unrelated_to_pseudonym(self):
+        a = make_anonymizer()
+        uid = a.generate_pseudonym_uid("1.2.3.4")
+        assert len(uid) <= 64 and uid.replace(".", "").isdigit()
+        a.generate_pseudonym("1.2.3.4")      # same input, other namespace
+        assert a.generate_pseudonym_uid("1.2.3.4") == uid
 
 
 class TestSetField:

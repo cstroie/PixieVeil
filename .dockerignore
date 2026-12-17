@@ -22,6 +22,7 @@ config/users.yaml
 config/protocols.yaml
 config/rhythm_protocols.yaml
 config/.session_secret
+config/.pseudonym_key
 config/.setup_code
 config/.setup_complete
 config/*.bak*

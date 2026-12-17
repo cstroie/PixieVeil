@@ -143,6 +143,12 @@ anonymization:
   # feeds the exam record) but left out of DICOM and HTTP exports. Tag
   # anonymization cannot clean pixels; set true only if you review them.
   #export_burned_in_risk: false
+  # PSEUDO / PSEUDOUID are HMAC-SHA256 under this secret key (created on first
+  # start, mode 0600). Back it up with the anontrail: a new key gives new
+  # pseudonyms. legacy_unkeyed_pseudonyms reproduces the old unkeyed 8-hex
+  # hash for continuity with earlier exports — it is reversible by brute force.
+  #pseudonym_key_file: "config/.pseudonym_key"
+  #legacy_unkeyed_pseudonyms: false
   profiles:
     research:
       # Research profile: pseudonymized data with preserved study dates

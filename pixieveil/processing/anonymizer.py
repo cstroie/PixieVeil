@@ -9,10 +9,14 @@ Classes:
     Anonymizer: Handles DICOM dataset anonymization operations
 """
 
-import logging
-from datetime import datetime
-from typing import Optional, Dict, Any, TypeVar
 import hashlib
+import hmac
+import logging
+import os
+import secrets
+from datetime import datetime
+from pathlib import Path
+from typing import Optional, Dict, Any, TypeVar
 import pydicom
 from pydicom.uid import generate_uid
 
@@ -26,6 +30,35 @@ logger = logging.getLogger(__name__)
 # (`ds = anonymizer.anonymize(ds)`), losing FileDataset-specific attributes
 # for the type checker even though nothing changes at runtime.
 _DatasetT = TypeVar("_DatasetT", bound=pydicom.Dataset)
+
+
+# Secret key for PSEUDO / PSEUDOUID. An unkeyed hash of a PatientID can be
+# reversed by anyone who knows the ID format (hash every candidate national ID
+# / MRN and compare), so pseudonyms are HMAC-SHA256 under a per-deployment key.
+# Lose the key and new studies get different pseudonyms than old ones — back
+# it up with the anontrail. anonymization.pseudonym_key_file overrides.
+DEFAULT_KEY_PATH = Path("config/.pseudonym_key")
+PSEUDONYM_HEX_CHARS = 16          # 64 bits: no collisions at any realistic patient count
+
+
+def load_or_create_pseudonym_key(path: Path) -> bytes:
+    """Read the pseudonymization key, creating a random one (0600) if the
+    file does not exist. An existing but unusable file is an error, never
+    silently replaced: that would change every pseudonym."""
+    try:
+        data = path.read_bytes().strip()
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        key = secrets.token_hex(32).encode("ascii")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+        logger.warning("Created pseudonymization key %s — back it up together with "
+                       "the anontrail; without it pseudonyms can't be reproduced", path)
+        return key
+    if len(data) < 32:
+        raise ValueError(f"pseudonymization key {path} is shorter than 32 bytes")
+    return data
 
 
 # Secondary Capture family: rendered screens (dose reports, 3D snapshots,
@@ -103,6 +136,17 @@ class Anonymizer:
         self.settings = settings
         self.profile = settings.get_anonymization_profile(profile_name)
 
+        anon_cfg = settings.anonymization or {}
+        self._legacy_unkeyed = bool(anon_cfg.get("legacy_unkeyed_pseudonyms", False))
+        if self._legacy_unkeyed:
+            self._key = b""
+            logger.warning("anonymization.legacy_unkeyed_pseudonyms is on: pseudonyms are an "
+                           "unkeyed 32-bit hash and can be reversed by brute force")
+        else:
+            key_file = anon_cfg.get("pseudonym_key_file")
+            self._key = load_or_create_pseudonym_key(Path(key_file) if key_file
+                                                     else DEFAULT_KEY_PATH)
+
         # Mappings to ensure consistency across studies and series
         self._pseudonym_map: Dict[str, str] = {}  # original value -> pseudonym for "PSEUDO"
         self._study_uid_map: Dict[str, str] = {}  # original StudyInstanceUID -> anonymized UID
@@ -155,11 +199,17 @@ class Anonymizer:
         """
         original_str = str(original_value)
         if original_str not in self._pseudonym_map:
-            # Generate a hash-based pseudonym
-            hash_obj = hashlib.sha256(original_str.encode())
-            hash_hex = hash_obj.hexdigest()[:8].upper()
-            self._pseudonym_map[original_str] = hash_hex
+            if self._legacy_unkeyed:
+                digest = hashlib.sha256(original_str.encode()).hexdigest()[:8]
+            else:
+                digest = self._mac(b"pseudo", original_str)[:PSEUDONYM_HEX_CHARS]
+            self._pseudonym_map[original_str] = digest.upper()
         return self._pseudonym_map[original_str]
+
+    def _mac(self, domain: bytes, value: str) -> str:
+        """HMAC-SHA256 of *value* under the deployment key, domain-separated
+        so a pseudonym and a pseudo-UID of the same input are unrelated."""
+        return hmac.new(self._key, domain + b"\0" + value.encode(), hashlib.sha256).hexdigest()
 
     def generate_pseudonym_uid(self, original_uid: str) -> str:
         """
@@ -172,12 +222,15 @@ class Anonymizer:
             str: A deterministic pseudonym UID
         """
         original_str = str(original_uid)
-        if original_str not in self._pseudonym_map:
-            # Generate a hash-based pseudonym that looks like a UID
-            hash_obj = hashlib.sha256(original_str.encode())
-            hash_int = int(hash_obj.hexdigest()[:15], 16)
-            self._pseudonym_map[original_str] = f"2.25.{hash_int}"
-        return self._pseudonym_map[original_str]
+        key = "uid:" + original_str      # own namespace in the shared map
+        if key not in self._pseudonym_map:
+            if self._legacy_unkeyed:
+                hash_int = int(hashlib.sha256(original_str.encode()).hexdigest()[:15], 16)
+            else:
+                # 2.25.<128-bit int>: the UUID-derived UID form, ≤ 44 chars
+                hash_int = int(self._mac(b"uid", original_str)[:32], 16)
+            self._pseudonym_map[key] = f"2.25.{hash_int}"
+        return self._pseudonym_map[key]
 
     def apply_field_value_strategy(self, original_value: Any, strategy: Optional[str],
                                    field_name: str = "") -> Optional[str]:

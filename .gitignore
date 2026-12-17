@@ -16,6 +16,7 @@ config/rhythm_protocols.yaml
 UNINSTALL.md
 config/users.yaml
 config/.session_secret
+config/.pseudonym_key
 config/.setup_complete
 config/.setup_code
 config/protocols.yaml

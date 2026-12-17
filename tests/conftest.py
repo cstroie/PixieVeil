@@ -40,6 +40,14 @@ def _isolate_users_file(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_pseudonym_key(tmp_path, monkeypatch):
+    """Never create/read the developer's real config/.pseudonym_key."""
+    from pixieveil.processing import anonymizer
+
+    monkeypatch.setattr(anonymizer, "DEFAULT_KEY_PATH", tmp_path / "keys" / ".pseudonym_key")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_protocol_catalog(tmp_path, monkeypatch):
     """Keep every test off the developer's real config/protocols.yaml and the
     legacy lookup files it is migrated from.
