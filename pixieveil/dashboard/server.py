@@ -179,6 +179,7 @@ class Dashboard:
             web.post("/api/settings/rhythm-login/verify", self.handle_settings_rhythm_verify),
             web.get("/lookup", self.handle_lookup_page),
             web.get("/api/lookup", self.handle_lookup),
+            web.post("/api/lookup/erase", self.handle_lookup_erase),
             web.get("/users", self.handle_users_page),
             web.get("/api/users", self.handle_users_list),
             web.post("/api/users", self.handle_users_add),
@@ -1173,6 +1174,24 @@ class Dashboard:
         if user is None or not user.admin:
             raise web.HTTPFound("/")
         return await self._serve_template("lookup.html", request)
+
+    async def handle_lookup_erase(self, request: web.Request) -> web.Response:
+        """Admin-only GDPR erasure of a patient's link to their studies:
+        body ``{"patient_id": "<original PatientID>", "confirm": true}``.
+        See ``StorageManager.erase_patient_link``."""
+        self._require_admin(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or not isinstance(body.get("patient_id"), str)
+                or body.get("confirm") is not True):
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": 'body must be {"patient_id": str, "confirm": true}'}),
+                content_type="application/json")
+        sm: StorageManager = request.app['storage_manager']
+        result = await sm.erase_patient_link(body["patient_id"], actor=self._actor(request))
+        return web.json_response(result, status=200 if result.get("ok") else 409)
 
     async def handle_lookup(self, request: web.Request) -> web.Response:
         """Admin-only patient -> study -> RHYTHM ID correspondence.

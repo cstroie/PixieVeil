@@ -64,6 +64,7 @@
                         <dt>Received</dt><dd>${fmtDate(r.received_at)}</dd>
                         <dt>Exported</dt><dd>${r.exported_at ? `${fmtDate(r.exported_at)} via ${esc(r.archived_via || '?')} by ${esc(r.exported_by || '?')}` : v(null)}</dd>
                         <dt>Files purged</dt><dd>${r.purged_at ? fmtDate(r.purged_at) : v(null)}</dd>
+                        ${r.link_erased_at ? `<dt>Patient link erased</dt><dd>${fmtDate(r.link_erased_at)}</dd>` : ''}
                     </dl>
                 </div>
                 ${ups ? `<div class="table-wrap"><table class="data">
@@ -72,13 +73,38 @@
             </section>`;
         }
 
+        results.addEventListener('click', async e => {
+            const b = e.target.closest('button[data-erase]');
+            if (!b) return;
+            const pid = b.dataset.erase;
+            const fd = await PV.modal({
+                title: 'Erase patient link',
+                body: `<p>This permanently removes PatientID <span class="mono">${esc(pid)}</span> and the
+                       original identifiers of its studies from this server's records and the anonymization
+                       trail. It cannot be undone.</p>`,
+                confirm: 'Erase', tone: 'danger' });
+            if (!fd) return;
+            try {
+                const r = await api('/api/lookup/erase', { method: 'POST', body: { patient_id: pid, confirm: true } });
+                toast(`${r.message} · ${r.trail_records_removed} trail record(s) removed`, 'ok');
+                results.innerHTML = '';
+            } catch (ex) { toast(ex.message, 'bad'); }
+        });
+
         document.getElementById('search').addEventListener('submit', async e => {
             e.preventDefault();
             const q = e.target.q.value.trim();
             if (!q) return;
             try {
                 const { rows } = await api(`/api/lookup?q=${encodeURIComponent(q)}`);
-                results.innerHTML = rows.length ? rows.map(card).join('')
+                const patients = [...new Set(rows.map(r => r.original_patient_id).filter(Boolean))];
+                results.innerHTML = rows.length ? patients.map(p => `<section class="card"><div class="card-body">
+                        <p>Erasure request for <span class="mono">${esc(p)}</span>: remove this PatientID, the
+                        original UIDs and the anonymization-trail records of all its studies, so nothing here links
+                        the anonymized data back to the person. RHYTHM and exported copies are not touched — use the
+                        Repository Study IDs below to ask RHYTHM.</p>
+                        <button type="button" class="btn btn-danger" data-erase="${esc(p)}">Erase patient link</button>
+                    </div></section>`).join('') + rows.map(card).join('')
                     : '<p class="dim">No study matches that identifier.</p>';
             } catch (ex) { toast(ex.message, 'bad'); }
         });

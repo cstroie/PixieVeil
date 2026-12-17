@@ -2547,6 +2547,105 @@ class StorageManager:
         finally:
             self._manual_actions_in_progress.discard(study_number)
 
+    async def erase_patient_link(self, patient_id: str,
+                                 actor: Optional[str] = None) -> dict:
+        """GDPR erasure of the link between a patient and their studies.
+
+        For every study whose original PatientID equals *patient_id*
+        (case-insensitive, like /lookup): blank the original and
+        pseudonymized PatientID and replace the original Study/Series UIDs
+        in its ``.state.json`` (``StudyManager.erase_patient_link``), drop
+        its ``.received_sops``, and remove its records from the anontrail
+        (current and rotated files, ``.gz`` included). The anonymized images,
+        exam record, RHYTHM ids and audit stay — after this nothing local
+        ties them to the person. Exported copies are not touched.
+
+        All-or-nothing up front: refused if any matching study is still
+        receiving/processing or has a RHYTHM upload in flight.
+        """
+        from pixieveil.processing.study_manager import ERASABLE_STATUSES
+        wanted = (patient_id or "").strip().casefold()
+        if not wanted:
+            return {"ok": False, "message": "patient_id required"}
+        matches = [sc for sc in self.study_manager.all_sidecars()
+                   if (sc.original_patient_id or "").strip().casefold() == wanted]
+        if not matches:
+            return {"ok": False, "message": "no study has that original PatientID"}
+        for sc in matches:
+            if sc.study_number in self._manual_actions_in_progress:
+                return {"ok": False, "message":
+                        f"study {sc.study_number:04d} has an action in progress"}
+            if sc.status not in ERASABLE_STATUSES:
+                return {"ok": False, "message":
+                        f"study {sc.study_number:04d} is '{sc.status}' — wait until it "
+                        f"is ready (or delete it) before erasing"}
+            if sc.rhythm_job_id and sc.rhythm_status not in self._RHYTHM_TERMINAL:
+                return {"ok": False, "message":
+                        f"a RHYTHM upload is in progress for study {sc.study_number:04d}"}
+
+        originals = {sc.original_study_uid for sc in matches}
+        numbers = sorted(sc.study_number for sc in matches)
+        for sc in matches:
+            _, error = self.study_manager.erase_patient_link(sc.original_study_uid)
+            if error is not None:
+                return {"ok": False, "message": f"study {sc.study_number:04d}: {error}"}
+            (self.base_path / f"{sc.study_number:04d}" / ".received_sops").unlink(
+                missing_ok=True)
+            with self.lock:
+                self.study_size_bytes.pop(sc.original_study_uid, None)
+                self._exam_hints.pop(sc.original_study_uid, None)
+        removed = await asyncio.to_thread(self._erase_from_anontrail_sync, wanted, originals)
+        for n in numbers:
+            self.record_audit(n, actor, "erase_patient_link", True,
+                              f"{removed} anontrail record(s) removed in total")
+        logger.info("Audit: user=%s action=erase_patient_link studies=%s trail_records=%d",
+                    actor or "unknown", [f"{n:04d}" for n in numbers], removed)
+        return {"ok": True, "studies": numbers, "trail_records_removed": removed,
+                "message": f"Patient link erased for {len(numbers)} "
+                           f"stud{'y' if len(numbers) == 1 else 'ies'}"}
+
+    def _anontrail_files(self) -> list[Path]:
+        """The live trail plus rotated/archived siblings (``anontrail.jsonl.1``,
+        ``anontrail.jsonl.2.gz``, ``anontrail-before-….jsonl``)."""
+        trail = self.anontrail_path
+        stem = trail.name.split(".")[0]
+        if not trail.parent.exists():
+            return []
+        return sorted(p for p in trail.parent.iterdir()
+                      if p.is_file() and p.name.startswith(stem) and ".jsonl" in p.name)
+
+    def _erase_from_anontrail_sync(self, patient_casefold: str, study_uids: set) -> int:
+        """Rewrite every trail file without the records of this patient /
+        these original studies. Atomic per file, owner-only. Holds
+        ``self.lock`` so no mapping is appended mid-rewrite."""
+        import gzip
+
+        def matches(line: str) -> bool:
+            try:
+                orig = json.loads(line).get("original") or {}
+            except ValueError:
+                return False
+            pid = str(orig.get("patient_id") or "").strip().casefold()
+            return pid == patient_casefold or orig.get("study_uid") in study_uids
+
+        removed = 0
+        with self.lock:
+            for path in self._anontrail_files():
+                opener = gzip.open if path.suffix == ".gz" else open
+                with opener(path, "rt", encoding="utf-8") as f:
+                    lines = f.readlines()
+                kept = [ln for ln in lines if not matches(ln)]
+                if len(kept) == len(lines):
+                    continue
+                removed += len(lines) - len(kept)
+                tmp = path.with_name(path.name + ".erase-tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                os.close(fd)
+                with opener(tmp, "wt", encoding="utf-8") as f:
+                    f.writelines(kept)
+                tmp.replace(path)
+        return removed
+
     def _delete_study_files_sync(self, study_number: int) -> None:
         self._purge_study_artifacts_sync(study_number)
         ExamSidecar.path_for(self.base_path, study_number).unlink(missing_ok=True)

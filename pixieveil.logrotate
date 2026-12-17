@@ -5,6 +5,9 @@
 # anontrail.jsonl maps pseudonyms back to real patient identities. It is
 # rotated monthly and compressed, NOT deleted on a short cycle: keep it as
 # long as re-identification may be needed, and protect it like patient data.
+# "rotate 60" keeps five years — set it to the retention period your DPIA /
+# records of processing document. Erasure requests are handled on /lookup
+# ("Erase patient link"), which also rewrites the rotated .gz files.
 /opt/PixieVeil/data/log/anontrail.jsonl {
     monthly
     rotate 60

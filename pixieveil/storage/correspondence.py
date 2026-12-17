@@ -68,6 +68,7 @@ def row_for(sc: StudySidecar) -> dict:
         "exported_at": sc.exported_at,
         "exported_by": sc.exported_by,
         "purged_at": sc.purged_at,
+        "link_erased_at": sc.link_erased_at,
         "rhythm_repository_study_ids": list(dict.fromkeys(repo_ids)),
         "rhythm_uploads": uploads,
     }

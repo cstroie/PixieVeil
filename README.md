@@ -386,6 +386,8 @@ The audit trail is the only link between anonymized data and its origin. It enab
 - Verifying that the correct anonymization was applied to a given image
 - Responding to subject-access or erasure requests (any profile — see also `/lookup`)
 
+**Erasure requests.** On `/lookup` (admin), search the patient's original PatientID and use **Erase patient link**: it removes that PatientID (original and pseudonymized) and the original Study/Series UIDs from every matching study record, and the patient's records from the anontrail — live and rotated files, `.gz` included. The anonymized images, exam records and RHYTHM IDs stay, but nothing on this server links them to the person any more. RHYTHM and any other recipient are not contacted: the page shows the RHYTHM Repository Study IDs to include in the request to them.
+
 **The file should be stored separately from the anonymized data and access-controlled accordingly.**
 
 ### Record format

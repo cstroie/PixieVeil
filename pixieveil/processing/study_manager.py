@@ -41,6 +41,11 @@ REOPENABLE_STATUSES = frozenset(
 DELETABLE_STATUSES = frozenset(
     {"receiving", "ready", "archived", "defacing_failed", "defacing_disabled"})
 
+# Statuses whose patient link may be erased: nothing is arriving or being
+# processed (an in-flight RHYTHM job is refused by the caller).
+ERASABLE_STATUSES = frozenset(
+    {"ready", "archived", "defacing_failed", "defacing_disabled", "deleted"})
+
 # Highest study number ever allocated, in base_path. Study numbers must never
 # be reused (exports, RHYTHM uploads and /lookup refer to them), even when a
 # study's records were removed by hand; startup takes the max of this and
@@ -412,6 +417,47 @@ class StudyManager:
             self._save(sc)
         logger.info("Study %04d deleted (record kept)", sc.study_number)
         return None
+
+    def erase_patient_link(self, original_study_uid: str) -> tuple[Optional[str], Optional[str]]:
+        """Remove every original identifier from a study's record: the
+        PatientIDs (original and pseudonymized) are blanked and the original
+        Study/Series UIDs, which key this record, become ``erased-<NNNN>``
+        placeholders. Returns ``(new_key, None)`` or ``(None, error)``.
+
+        A later send of the same study is then received as a new study.
+        """
+        with self.lock:
+            sc = self._sidecars.get(original_study_uid)
+            if sc is None:
+                return None, "study not found"
+            if sc.status not in ERASABLE_STATUSES:
+                return None, f"study is '{sc.status}' — cannot erase its link now"
+            n = sc.study_number
+            new_key = f"erased-{n:04d}"
+            new_series = {}
+            for old_uid, rec in sc.series.items():
+                key = f"erased-{n:04d}-{rec.series_number:04d}"
+                new_series[key] = rec
+                self.series_map.pop((original_study_uid, old_uid), None)
+                self.series_map[(new_key, key)] = (n, rec.series_number)
+            sc.series = new_series
+            sc.original_study_uid = new_key
+            sc.original_patient_id = ""
+            sc.anonymized_patient_id = ""
+            sc.link_erased_at = _now_iso()
+            self._sidecars.pop(original_study_uid, None)
+            self._sidecars[new_key] = sc
+            self.study_map.pop(original_study_uid, None)
+            self.study_map[new_key] = n
+            self.number_map[n] = new_key
+            self.study_states.pop(original_study_uid, None)
+            self._seen_sops.pop(original_study_uid, None)
+            self._resend_unsaved.pop(original_study_uid, None)
+            self._recovered_studies = [
+                u for u in self._recovered_studies if u != original_study_uid]
+            self._save(sc)
+        logger.info("Study %04d: patient link erased", n)
+        return new_key, None
 
     def reopen_study(self, original_study_uid: str) -> Optional[str]:
         """Return the study to ``receiving`` so the next send is accepted.

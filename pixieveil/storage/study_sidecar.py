@@ -180,6 +180,11 @@ class StudySidecar:
     # pair and exam record are gone; this record stays (status "deleted") so
     # the study number is never reused and /lookup still resolves it.
     deleted_at: Optional[str] = None
+    # Set by "Erase patient link" (GDPR erasure): original_patient_id,
+    # anonymized_patient_id and every original UID were removed from this
+    # record and from the anontrail; original_study_uid / series keys are
+    # then "erased-<NNNN>[-<SSSS>]" placeholders.
+    link_erased_at: Optional[str] = None
 
     # ------------------------------------------------------------------
     # Construction helpers
