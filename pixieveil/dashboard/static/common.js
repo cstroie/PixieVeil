@@ -317,7 +317,7 @@ const PV = (() => {
                 await modal({
                     title: 'New API token',
                     body: `<p>Copy it now — it will not be shown again.</p>
-                           <input class="input mono" readonly value="${esc(r.token)}" onfocus="this.select()">`,
+                           <input class="input mono" readonly value="${esc(r.token)}" data-select-on-focus>`,
                     confirm: 'Done', cancel: 'Close',
                 });
             } else if (fd.getAll('revoke').length) {
@@ -477,3 +477,9 @@ PV.needsInput = s => {
     if (s.exam_corrupt || !s.exam_summary) return true;
     return (s.exam_summary.missing_fields || []).length > 0;
 };
+
+// Select-all on focus for read-only copy fields (no inline handlers: the
+// Content-Security-Policy blocks them).
+document.addEventListener('focusin', e => {
+    if (e.target.matches && e.target.matches('input[data-select-on-focus]')) e.target.select();
+});

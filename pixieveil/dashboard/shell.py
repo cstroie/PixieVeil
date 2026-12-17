@@ -133,8 +133,17 @@ def _versioned(match: re.Match) -> str:
     return f"/static/{name}?v={stamp}"
 
 
-def render(html: str, path: str, username: Optional[str] = None, admin: bool = False) -> str:
-    """Fill a template's shell markers and version its static references."""
+_SCRIPT_TAG = re.compile(r"<script(?=[\s>])")
+
+
+def render(html: str, path: str, username: Optional[str] = None, admin: bool = False,
+           nonce: Optional[str] = None) -> str:
+    """Fill a template's shell markers and version its static references.
+    With *nonce*, every ``<script>`` tag gets it, matching the response's
+    Content-Security-Policy (inline scripts without it don't run)."""
     html = (html.replace(HEAD_MARKER, HEAD, 1)
                 .replace(TOPBAR_MARKER, topbar(path, username, admin), 1))
-    return _STATIC_REF.sub(_versioned, html)
+    html = _STATIC_REF.sub(_versioned, html)
+    if nonce:
+        html = _SCRIPT_TAG.sub(f'<script nonce="{nonce}"', html)
+    return html

@@ -130,7 +130,8 @@ class Dashboard:
         # Registered here (not in start()) because aiohttp freezes the
         # application's middleware list once runner.setup() runs — adding it
         # later would silently leave every route unauthenticated.
-        self.app = web.Application(middlewares=[self._auth_middleware])
+        self.app = web.Application(middlewares=[self._security_headers_middleware,
+                                                self._auth_middleware])
         self.runner: Optional[web.AppRunner] = None
         self.site: Optional[web.TCPSite] = None
         self.app['storage_manager'] = storage_manager
@@ -252,6 +253,46 @@ class Dashboard:
             httponly=True, samesite="Strict", secure=self.secure_cookies,
         )
 
+    def _security_headers(self, request: web.Request) -> dict[str, str]:
+        nonce = request.get("csp_nonce", "")
+        headers = {
+            # Inline scripts run only with this response's nonce (stamped on
+            # every <script> by shell.render), so injected markup can't.
+            "Content-Security-Policy": (
+                "default-src 'self'; "
+                f"script-src 'self' 'nonce-{nonce}'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                "form-action 'self'; frame-ancestors 'none'"),
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "same-origin",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=(), usb=()",
+            "Cross-Origin-Opener-Policy": "same-origin",
+        }
+        if self.secure_cookies:
+            headers["Strict-Transport-Security"] = "max-age=31536000"
+        # API answers carry patient-linked data (/api/lookup, exams): never cache
+        if request.path.startswith("/api/"):
+            headers["Cache-Control"] = "no-store"
+        return headers
+
+    @web.middleware
+    async def _security_headers_middleware(self, request: web.Request, handler):
+        """Outermost: a CSP nonce for the page, and security headers on every
+        response — redirects and errors raised as exceptions included."""
+        request["csp_nonce"] = secrets.token_urlsafe(16)
+        try:
+            resp = await handler(request)
+        except web.HTTPException as exc:
+            for k, v in self._security_headers(request).items():
+                exc.headers.setdefault(k, v)
+            raise
+        if not resp.prepared:       # an SSE stream has already sent its headers
+            for k, v in self._security_headers(request).items():
+                resp.headers.setdefault(k, v)
+        return resp
+
     @web.middleware
     async def _auth_middleware(self, request: web.Request, handler):
         """Require a logged-in user (session cookie) or API token everywhere
@@ -345,7 +386,7 @@ class Dashboard:
             raise web.HTTPFound("/setup")
         if self._resolve_user(request)[0] is not None:
             raise web.HTTPFound(self._safe_next(request.query.get("next")))
-        return await self._serve_template("login.html")
+        return await self._serve_template("login.html", request)
 
     async def handle_login(self, request: web.Request) -> web.Response:
         """POST {"username", "password", "next"?} → sets the session cookie."""
@@ -1241,6 +1282,13 @@ class Dashboard:
         """
         logger.info("Starting dashboard")
         self.setup.startup()
+        host = str(self.settings.http_server.get("ip", "") or "")
+        if host not in ("127.0.0.1", "::1", "localhost") and not self.secure_cookies:
+            logger.warning(
+                "Dashboard listens on %s over plain HTTP: sign-ins, session cookies and "
+                "/lookup (original PatientIDs) cross the network unencrypted. Serve it "
+                "behind an HTTPS reverse proxy and set http_server.secure_cookies: true, "
+                "or bind ip: 127.0.0.1", host or "every interface")
 
         # Create runner and site
         self.runner = web.AppRunner(self.app)
@@ -1372,6 +1420,7 @@ class Dashboard:
             html_content, path,
             username=user.username if user is not None else None,
             admin=bool(user is not None and user.admin),
+            nonce=request.get("csp_nonce") if request is not None else None,
         )
         # no-store: the bar is per-user (name, admin links).
         return web.Response(text=html_content, content_type="text/html",

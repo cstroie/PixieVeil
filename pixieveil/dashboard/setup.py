@@ -282,7 +282,7 @@ class SetupRoutes:
                 raise web.HTTPFound("/login?next=%2Fsetup")
             if not user.admin:
                 raise web.HTTPFound("/")
-        return await self.d._serve_template("setup.html")
+        return await self.d._serve_template("setup.html", request)
 
     async def status(self, request: web.Request) -> web.Response:
         if not self.state.required:

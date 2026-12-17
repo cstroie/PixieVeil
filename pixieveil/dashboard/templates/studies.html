@@ -191,6 +191,15 @@
     <script>
         'use strict';
         const { esc, pad4, fmtNum, fmtDate, icon } = PV;
+        // Segmented target picker in the bulk-export dialog (no inline
+        // handlers: the Content-Security-Policy blocks them).
+        document.addEventListener('click', e => {
+            const b = e.target.closest('button[data-seg-pick]');
+            if (!b) return;
+            b.previousElementSibling.checked = true;
+            b.closest('.seg').querySelectorAll('button')
+                .forEach(x => x.setAttribute('aria-pressed', x === b));
+        });
 
         const FILTERS = [
             { key: 'needs',    label: 'Needs input', test: PV.needsInput },
@@ -1017,7 +1026,7 @@
                 ${targets.length > 1 ? `<div class="seg" style="margin-bottom:14px">${targets.map((t, i) =>
                     `<label style="flex:1;display:flex"><input type="radio" name="target" value="${t[0]}" ${i === 0 ? 'checked' : ''}
                         style="display:none"><button type="button" style="flex:1" aria-pressed="${i === 0}"
-                        onclick="this.previousElementSibling.checked=true;this.closest('.seg').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed', b===this))">${t[1]}</button></label>`).join('')}</div>`
+                        data-seg-pick>${t[1]}</button></label>`).join('')}</div>`
                     : `<input type="hidden" name="target" value="${targets[0][0]}"><p>Target: <strong>${targets[0][1]}</strong></p>`}
                 ${incomplete ? `<label class="check"><input type="checkbox" name="incl"> Include the ${incomplete} incomplete ${incomplete === 1 ? 'study' : 'studies'}</label>` : ''}`;
             const fd = await PV.modal({ title: 'Export ready studies', body, confirm: 'Start export' });
