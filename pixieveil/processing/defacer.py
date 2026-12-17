@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 
 import pydicom
 from pydicom.dataset import FileMetaDataset
+
+from pixieveil.processing.model_integrity import verify_model
 from pydicom.uid import ImplicitVRLittleEndian
 
 if TYPE_CHECKING:
@@ -210,6 +212,10 @@ class Defacer:
         self._desc_res: list[re.Pattern] = [re.compile(_HEAD_DESC_PATTERN)]
         if desc_pattern:
             self._desc_res.append(re.compile(desc_pattern))
+
+        # Optional replacement pins for a deliberately different model
+        # (relative path -> sha256); default: model_integrity.MODEL_SHA256.
+        self.model_sha256: dict[str, str] | None = cfg.get("model_sha256") or None
 
         self.device: str = self._resolve_device(cfg.get("device", "cuda"))
 
@@ -673,6 +679,14 @@ class Defacer:
         )
         use_mirroring = device != "cpu"  # mirroring TTA is slow on CPU
         model_folder = str(model_root / self._MODEL_DATASET / "nnUNetTrainer__nnUNetPlans__3d_fullres")
+        # nnU-Net unpickles the checkpoint (torch.load weights_only=False):
+        # never hand it a file that isn't the pinned model.
+        problems = verify_model(Path(model_folder), self.model_sha256)
+        if problems:
+            for p in problems:
+                logger.error("Defacing model integrity check failed: %s", p)
+            raise RuntimeError("defacing model failed its integrity check — "
+                               "re-download it with `python install.py --download-model`")
         logger.info(
             "Running nnUNet inference: model=%s device=%s mirroring=%s",
             model_folder, device, use_mirroring,

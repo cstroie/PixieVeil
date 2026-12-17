@@ -460,6 +460,8 @@ def download_model(model_root: Path) -> bool:
     dataset_dir = model_root / _MODEL_DATASET
 
     if dataset_dir.is_dir():
+        if not _verify_model(dataset_dir):
+            return False
         _ok(f"Model already present at {dataset_dir}")
         return True
 
@@ -492,7 +494,34 @@ def download_model(model_root: Path) -> bool:
         _print_manual_download(model_root)
         return False
 
+    if not _verify_model(dataset_dir):
+        return False
     _ok(f"Model downloaded to {dataset_dir}")
+    return True
+
+
+def _verify_model(dataset_dir: Path) -> bool:
+    """Check the model files against the SHA-256 pins in
+    pixieveil/processing/model_integrity.py. nnU-Net unpickles the
+    checkpoint, so a file that doesn't match is never left in place
+    silently: the operator is told to delete and re-download it."""
+    import importlib.util
+    src = Path(__file__).resolve().parent / "pixieveil" / "processing" / "model_integrity.py"
+    spec = importlib.util.spec_from_file_location("_pv_model_integrity", src)
+    if spec is None or spec.loader is None:
+        _fail(f"Cannot load {src} to verify the model")
+        return False
+    mi = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mi)
+    problems = mi.verify_model(dataset_dir / mi.MODEL_CONFIG_DIR)
+    if problems:
+        _fail("Defacing model failed its SHA-256 integrity check:")
+        for p in problems:
+            print(f"    {p}")
+        _fail(f"Do not use it. Delete {dataset_dir} and download again; if the "
+              "upstream model changed on purpose, set defacing.model_sha256.")
+        return False
+    _ok("Model SHA-256 verified")
     return True
 
 

@@ -34,15 +34,12 @@
 [x] update the config files (retain_path -> export_path; retention model rewrite)
 [x] retention: study dir + export_path/<NNNN>.{zip,json} kept in base_path
     for retain_after_export_days after export, then purged (records kept)
-[ ] Security follow-ups (from the 2026-11-14 dependency audit):
-    - verify nnU-Net defacing still works on torch 2.14.1 (install.py pins
-      it now; never run end-to-end) — reinstall, deface one head study
-    - CUDA 11 hosts: newest cu118 torch is 2.7.1, still affected by the
-      untrusted-checkpoint RCE advisory (fixed 2.10) — move to a CUDA 12+
-      driver, or decide how to handle
-    - this venv still has advisories in transitive packages PixieVeil
-      doesn't pin: torch 2.4.0, pillow, filelock, fsspec, msgpack,
-      soupsieve, setuptools — rerun install.py, then upgrade those
-    - retention switched off now purges studies exported under a window
-      (d5f1089): check deployments with retention currently off before
-      upgrading
+[x] Security follow-ups (from the 2026-11-14 dependency audit) — done 2026-12-17:
+    - torch 2.14.1+cpu installed; nnU-Net inference verified end to end on CPU
+    - the model is SHA-256 pinned (processing/model_integrity.py), checked by
+      install.py and before every inference — a tampered checkpoint is never
+      unpickled, which also covers CUDA 11 hosts stuck on torch 2.7.1
+    - pillow/filelock/fsspec/msgpack/soupsieve/setuptools upgraded; floors in
+      pyproject.toml; pip-audit runs in CI (.github/workflows/audit.yml)
+[ ] retention switched off now purges studies exported under a window
+    (d5f1089): check deployments with retention currently off before upgrading

@@ -727,3 +727,60 @@ class TestOneDefacingAtATime:
             Defacer._deface_slot.release()
             Defacer._cancel.clear()
         assert (series_dir / "img1.dcm").read_bytes() == b"ORIGINAL"
+
+
+class TestModelIntegrity:
+    """nnU-Net unpickles the checkpoint, so only the pinned model may run."""
+
+    def _model(self, tmp_path, content=b"weights"):
+        import hashlib
+        folder = tmp_path / "m"
+        (folder / "fold_all").mkdir(parents=True)
+        (folder / "fold_all" / "checkpoint_final.pth").write_bytes(content)
+        pins = {"fold_all/checkpoint_final.pth": hashlib.sha256(b"weights").hexdigest()}
+        return folder, pins
+
+    def test_matching_model_passes(self, tmp_path):
+        from pixieveil.processing.model_integrity import verify_model
+        folder, pins = self._model(tmp_path)
+        assert verify_model(folder, pins) == []
+
+    def test_tampered_checkpoint_is_reported(self, tmp_path):
+        from pixieveil.processing.model_integrity import verify_model
+        folder, pins = self._model(tmp_path, content=b"evil pickle")
+        problems = verify_model(folder, pins)
+        assert len(problems) == 1 and "does not match" in problems[0]
+
+    def test_missing_file_is_reported(self, tmp_path):
+        from pixieveil.processing.model_integrity import verify_model
+        folder, pins = self._model(tmp_path)
+        pins["plans.json"] = "00" * 32
+        assert any("plans.json: missing" in p for p in verify_model(folder, pins))
+
+    def test_default_pins_cover_every_file_nnunet_loads(self):
+        from pixieveil.processing.model_integrity import MODEL_SHA256
+        assert {"plans.json", "dataset.json",
+                "fold_all/checkpoint_final.pth"} <= set(MODEL_SHA256)
+
+    def test_inference_refuses_an_unverified_model(self, tmp_path, monkeypatch):
+        d = make_defacer(tmp_path)
+        root = tmp_path / "models"
+        folder = root / "Dataset001_DEFACE" / "nnUNetTrainer__nnUNetPlans__3d_fullres"
+        (folder / "fold_all").mkdir(parents=True)
+        (folder / "fold_all" / "checkpoint_final.pth").write_bytes(b"not the model")
+        monkeypatch.setattr(d, "_ensure_model", lambda data_dir=None: root)
+        ran = []
+        monkeypatch.setattr(d, "_run_cancellable", lambda *a, **k: ran.append(a))
+        with pytest.raises(RuntimeError, match="integrity"):
+            d.run_nnunet_inference(tmp_path / "in", tmp_path / "out")
+        assert ran == []
+
+    def test_installed_model_matches_pins_when_present(self):
+        from pathlib import Path
+        from pixieveil.processing.model_integrity import (
+            MODEL_CONFIG_DIR, MODEL_DATASET, verify_model)
+        folder = (Path(__file__).resolve().parents[1] / "data" / "nnUNet"
+                  / MODEL_DATASET / MODEL_CONFIG_DIR)
+        if not folder.exists():
+            pytest.skip("defacing model not downloaded")
+        assert verify_model(folder) == []

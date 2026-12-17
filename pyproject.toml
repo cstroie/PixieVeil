@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.1"]   # PYSEC-2025-49, PYSEC-2026-3447, GHSA-xmj3-9gf7-h52w
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -31,6 +31,12 @@ deface = [
     # CA bundle and HTTP stack patched (GHSA-6q48-6c7w-9gw2, GHSA-8988-9cw3-xx77).
     "certifi>=2026.10.18",
     "urllib3>=2.8.0",
+    # Transitive (nnunetv2/torch/gdown) floors from the 2026-12-17 pip-audit.
+    "pillow>=13.0.0",
+    "soupsieve>=4.0.0",
+    "filelock>=4.2.1",
+    "fsspec>=2026.6.0",
+    "msgpack>=1.2.3",
     "nnunetv2"
 ]
 test = [
