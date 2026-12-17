@@ -95,6 +95,113 @@ def burned_in_risk(ds: pydicom.Dataset) -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# DICOM PS3.15 Annex E (Basic Application Level Confidentiality Profile)
+# baseline, applied by every profile on top of its own field strategies and
+# recursively, inside every sequence item.
+# ---------------------------------------------------------------------------
+
+# Identifying attributes no PixieVeil profile has a use for: deleted wherever
+# they occur. Top-level attributes a profile names explicitly (PatientName,
+# InstitutionName, ...) are left to the profile. Device identity
+# (Manufacturer/model) and ProtocolName/descriptions are retained, as the
+# Basic Profile's "Retain Device Identity"/"Retain Descriptors" options do;
+# a profile can still strip them with RemoveTags.
+BASIC_PROFILE_REMOVE = frozenset({
+    # patient
+    "OtherPatientNames", "OtherPatientIDs", "OtherPatientIDsSequence",
+    "PatientBirthName", "PatientMotherBirthName", "PatientBirthTime",
+    "MedicalRecordLocator", "PatientAddress", "PatientTelephoneNumbers",
+    "PatientTelecomInformation", "PatientComments", "PatientState",
+    "AdditionalPatientHistory", "Allergies", "EthnicGroup", "Occupation",
+    "SmokingStatus", "MilitaryRank", "BranchOfService",
+    "PatientReligiousPreference", "PatientInsurancePlanCodeSequence",
+    "InsurancePlanIdentification", "IssuerOfPatientID",
+    "IssuerOfPatientIDQualifiersSequence", "ResponsiblePerson",
+    "ResponsiblePersonRole", "ResponsibleOrganization", "CountryOfResidence",
+    "RegionOfResidence", "MedicalAlerts", "SpecialNeeds", "LastMenstrualDate",
+    "PatientInstitutionResidence", "CurrentPatientLocation", "AssignedLocation",
+    "ReferencedPatientSequence", "ReferencedPatientAliasSequence",
+    "ReferencedPatientPhotoSequence", "PatientPrimaryLanguageCodeSequence",
+    # visit / order / request
+    "AdmissionID", "IssuerOfAdmissionIDSequence", "ServiceEpisodeID",
+    "ServiceEpisodeDescription", "VisitComments", "ReferencedVisitSequence",
+    "AdmittingDiagnosesDescription", "AdmittingDiagnosesCodeSequence",
+    "PlacerOrderNumberImagingServiceRequest",
+    "FillerOrderNumberImagingServiceRequest", "OrderEnteredBy",
+    "OrderEntererLocation", "OrderCallbackPhoneNumber",
+    "OrderCallbackTelecomInformation", "RequestingPhysician",
+    "RequestingPhysicianIdentificationSequence", "RequestingService",
+    "ReasonForStudy", "ReasonForTheRequestedProcedure",
+    "RequestedProcedureLocation", "RequestedProcedureComments",
+    "ImagingServiceRequestComments", "RequestAttributesSequence",
+    "ScheduledProcedureStepLocation", "ScheduledStationName",
+    "ScheduledStationAETitle", "ScheduledPerformingPhysicianName",
+    "ScheduledPerformingPhysicianIdentificationSequence",
+    "PerformedLocation", "PerformedStationName", "PerformedStationAETitle",
+    "PerformedProcedureStepID", "CommentsOnThePerformedProcedureStep",
+    # staff
+    "ReferringPhysicianAddress", "ReferringPhysicianTelephoneNumbers",
+    "ReferringPhysicianIdentificationSequence", "ConsultingPhysicianName",
+    "ConsultingPhysicianIdentificationSequence", "PhysiciansOfRecord",
+    "PhysiciansOfRecordIdentificationSequence",
+    "PerformingPhysicianIdentificationSequence", "NameOfPhysiciansReadingStudy",
+    "PhysiciansReadingStudyIdentificationSequence",
+    "OperatorIdentificationSequence", "VerifyingObserverIdentificationCodeSequence",
+    "PersonIdentificationCodeSequence", "PersonAddress", "PersonTelephoneNumbers",
+    "PersonTelecomInformation", "InstitutionAddress",
+    "InstitutionalDepartmentName", "InstitutionalDepartmentTypeCodeSequence",
+    "InstitutionCodeSequence",
+    # device / site identity
+    "StationName", "DeviceSerialNumber", "DetectorID", "GantryID", "PlateID",
+    "CassetteID", "DeviceUID", "SourceSerialNumber", "TimezoneOffsetFromUTC",
+    # free text
+    "StudyComments", "ImageComments", "FrameComments", "AcquisitionComments",
+    "Impressions", "InterpretationText", "InterpretationDiagnosisDescription",
+    "ResultsComments", "TextComments", "TopicAuthor", "TopicKeywords",
+    "TopicSubject", "TopicTitle", "AuthorObserverSequence", "ROIName",
+    "ROIDescription", "ROIObservationLabel", "ROIInterpreter",
+    "ParticipantSequence", "ContributingEquipmentSequence",
+    "DigitalSignaturesSequence", "OriginalAttributesSequence",
+    "ModifiedAttributesSequence", "ClinicalTrialSponsorName",
+    "ClinicalTrialProtocolID",
+})
+
+# Identifiers that may also appear inside sequence items (request/reference
+# macros): cleared there, while their top-level copy follows the profile.
+NESTED_CLEAR = frozenset({
+    "PatientID", "AccessionNumber", "StudyID", "InstitutionName",
+    "PatientBirthDate", "RequestedProcedureID", "ScheduledProcedureStepID",
+})
+
+# UI-VR attributes holding fixed, non-identifying constants (coding schemes,
+# templates, implementations) — every other *UID identifies an instance and
+# is remapped, so references inside sequences stay consistent with the
+# remapped originals instead of pointing back at the source PACS.
+CONSTANT_UIDS = frozenset({
+    "CodingSchemeUID", "ContextUID", "MappingResourceUID",
+    "ImplementationClassUID", "PrivateInformationCreatorUID",
+    "TemplateExtensionOrganizationUID", "TemplateExtensionCreatorUID",
+    "ContextGroupExtensionCreatorUID", "SpecimenUID",
+})
+FRAME_OF_REFERENCE_UIDS = frozenset({
+    "FrameOfReferenceUID", "ReferencedFrameOfReferenceUID",
+    "RelatedFrameOfReferenceUID",
+})
+# Top-level attributes anonymize_study_series_fields() has already mapped.
+_PROFILE_MAPPED_UIDS = frozenset({
+    "StudyInstanceUID", "SeriesInstanceUID", "FrameOfReferenceUID", "SOPInstanceUID",
+})
+_NON_TAG_PROFILE_FIELDS = frozenset({
+    "KeepPrivateTags", "PixelBlackout", "RetainStudyDate", "RemoveTags",
+})
+
+
+def _is_instance_uid(keyword: str) -> bool:
+    return (keyword.endswith("UID") and "Class" not in keyword
+            and "Syntax" not in keyword and keyword not in CONSTANT_UIDS)
+
+
 class Anonymizer:
     """
     Handles DICOM dataset anonymization operations using profile-based configuration.
@@ -151,6 +258,14 @@ class Anonymizer:
         self._pseudonym_map: Dict[str, str] = {}  # original value -> pseudonym for "PSEUDO"
         self._study_uid_map: Dict[str, str] = {}  # original StudyInstanceUID -> anonymized UID
         self._series_uid_map: Dict[str, str] = {}  # original SeriesInstanceUID -> anonymized UID
+        # original FrameOfReferenceUID -> anonymized: one value per original,
+        # so every slice of a series keeps sharing its frame of reference
+        self._for_uid_map: Dict[str, str] = {}
+        # Profile fields that name DICOM attributes: their top-level copy is
+        # governed by the profile, not by the Basic Profile baseline.
+        self._profile_fields = frozenset(
+            k for k in type(self.profile).model_fields if k not in _NON_TAG_PROFILE_FIELDS
+        )
 
         logger.info(f"Anonymizer initialized with profile: {profile_name or settings.anonymization.get('profile', 'research')}")
 
@@ -339,6 +454,7 @@ class Anonymizer:
         self.anonymize_institution_physician_fields(ds)
         self.anonymize_dates(ds)
         self.remove_sensitive_tags(ds)
+        self.basic_profile_cleanup(ds)
         self.handle_private_tags(ds)
         self.remove_overlays(ds)
         self.handle_pixel_blackout(ds)
@@ -419,8 +535,8 @@ class Anonymizer:
 
         # FrameOfReferenceUID
         if "FrameOfReferenceUID" in ds:
-            new_value = self.apply_field_value_strategy(ds.FrameOfReferenceUID,
-                                                         self.profile.FrameOfReferenceUID)
+            new_value = self.apply_uid_mapping(str(ds.FrameOfReferenceUID), self._for_uid_map,
+                                               self.profile.FrameOfReferenceUID)
             if new_value:
                 ds.FrameOfReferenceUID = new_value
             else:
@@ -430,7 +546,10 @@ class Anonymizer:
         # in sync (pydicom's save_as does not; otherwise the saved file's
         # MediaStorageSOPInstanceUID leaks the original SOP Instance UID).
         if "SOPInstanceUID" in ds:
-            ds.SOPInstanceUID = self.generate_new_uid()
+            # Keyed and deterministic (not random) so a ReferencedSOPInstanceUID
+            # elsewhere — e.g. a slice pointing at its topogram — is remapped
+            # to the same new value by basic_profile_cleanup().
+            ds.SOPInstanceUID = self.instance_uid(str(ds.SOPInstanceUID))
             file_meta = getattr(ds, "file_meta", None)
             if file_meta is not None and "MediaStorageSOPInstanceUID" in file_meta:
                 file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
@@ -518,6 +637,79 @@ class Anonymizer:
                 ds.AcquisitionDateTime = current_date + current_time
             if "SeriesTime" in ds:
                 ds.SeriesTime = current_time
+
+    def instance_uid(self, original_uid: str) -> str:
+        """Keyed, deterministic replacement for an instance UID that has no
+        profile strategy of its own (SOP Instance, Irradiation Event, ...)."""
+        key = "inst:" + original_uid
+        if key not in self._pseudonym_map:
+            if self._legacy_unkeyed:
+                self._pseudonym_map[key] = self.generate_new_uid()
+            else:
+                self._pseudonym_map[key] = f"2.25.{int(self._mac(b'inst', original_uid)[:32], 16)}"
+        return self._pseudonym_map[key]
+
+    def _map_any_uid(self, keyword: str, original: str) -> str:
+        if not original:
+            return original
+        if keyword == "StudyInstanceUID":
+            return self.apply_uid_mapping(original, self._study_uid_map,
+                                          self.profile.StudyInstanceUID)
+        if keyword == "SeriesInstanceUID":
+            return self.apply_uid_mapping(original, self._series_uid_map,
+                                          self.profile.SeriesInstanceUID)
+        if keyword in FRAME_OF_REFERENCE_UIDS:
+            return self.apply_uid_mapping(original, self._for_uid_map,
+                                          self.profile.FrameOfReferenceUID)
+        return self.instance_uid(original)
+
+    def basic_profile_cleanup(self, ds: pydicom.Dataset) -> None:
+        """PS3.15 Annex E baseline for every profile, applied recursively.
+
+        - deletes ``BASIC_PROFILE_REMOVE`` attributes at any depth (top-level
+          ones a profile names explicitly are left to the profile);
+        - empties every person name (PN) except the profile-managed top-level
+          ones, and the ``NESTED_CLEAR`` identifiers inside sequences;
+        - remaps every instance UID at any depth (references included)
+          consistently with the top-level mapping;
+        - unless the profile retains dates, replaces every remaining date /
+          time / datetime, at any depth, like ``anonymize_dates()`` does.
+        """
+        self._clean_level(ds, top=True)
+
+    def _clean_level(self, ds: pydicom.Dataset, top: bool) -> None:
+        now_date, now_time = self.current_date(), self.current_time()
+        for elem in list(ds):
+            kw = elem.keyword
+            profile_owned = top and kw in self._profile_fields
+            if kw in BASIC_PROFILE_REMOVE and not profile_owned:
+                del ds[elem.tag]
+                continue
+            if elem.VR == "SQ":
+                for item in elem.value or []:
+                    self._clean_level(item, top=False)
+                continue
+            if elem.value in (None, "", b""):
+                continue
+            if elem.VR == "PN":
+                if not profile_owned:
+                    elem.value = ""
+                continue
+            if not top and kw in NESTED_CLEAR:
+                elem.value = ""
+                continue
+            if elem.VR == "UI" and kw and _is_instance_uid(kw):
+                if top and kw in _PROFILE_MAPPED_UIDS:
+                    continue
+                if elem.VM > 1:
+                    elem.value = [self._map_any_uid(kw, str(v)) for v in elem.value]
+                else:
+                    elem.value = self._map_any_uid(kw, str(elem.value))
+                continue
+            if (elem.VR in ("DA", "TM", "DT") and not self.profile.RetainStudyDate
+                    and not profile_owned):
+                elem.value = {"DA": now_date, "TM": now_time,
+                              "DT": now_date + now_time}[elem.VR]
 
     def remove_sensitive_tags(self, ds: pydicom.Dataset) -> None:
         """Remove highly sensitive DICOM tags."""

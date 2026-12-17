@@ -11,7 +11,7 @@ PixieVeil is a DICOM anonymization server. It receives DICOM images from medical
 - **Study lifecycle management** — Detects study completion by inactivity timeout, runs exam extraction and defacing, then holds the study `ready` for a manual export from the dashboard. Persistent JSON sidecars survive crashes and enable re-queueing on restart.
 - **Defacing** — Optional nnU-Net-based facial-feature removal for CT/MR head scans. Runs asynchronously after anonymization; uses CUDA/MPS/CPU with automatic fallback. Per-series progress is persisted in the sidecar so a crash mid-defacing resumes from where it left off.
 - **Remote export** — Three configurable transports, all manual (a Send/Upload click on the `/studies` page): DICOM C-STORE (individual `.dcm` files to a PACS/DICOM node), HTTP multipart ZIP upload with Bearer-token auth, and the RHYTHM CT upload platform. A study can go to more than one; the first successful export does the retain-or-delete bookkeeping. Omit all to keep archives local.
-- **RHYTHM upload** — Pushes a per-study CT-only ZIP to the [RHYTHM](https://github.com/jsfakian/rhythm) platform over its v2 resumable chunked-upload API (server-assigned Repository Study ID). Builds the v2 batch manifest from the exam sidecar with code tables ported from the RHYTHM server, verifies each chunk with SHA-256, and polls the async ingest job to completion before finalising. Requires the `gdpr` anonymization profile and a per-study image-quality value. A `GET /api/studies/{n}/rhythm-manifest` endpoint previews/downloads the manifest for validating against RHYTHM's own schema first.
+- **RHYTHM upload** — Pushes a per-study CT-only ZIP to the [RHYTHM](https://github.com/jsfakian/rhythm) platform over its v2 resumable chunked-upload API (server-assigned Repository Study ID). Builds the v2 batch manifest from the exam sidecar with code tables ported from the RHYTHM server, verifies each chunk with SHA-256, and polls the async ingest job to completion before finalising. Requires the `rhythm` anonymization profile and a per-study image-quality value. A `GET /api/studies/{n}/rhythm-manifest` endpoint previews/downloads the manifest for validating against RHYTHM's own schema first.
 - **Storage quota enforcement** — Automatically removes the oldest completed studies when disk usage exceeds the configured `max_storage_gb` limit, targeting 75 % utilisation.
 - **Post-export retention** — Optional: keep already-anonymized studies locally for a configurable number of days after export instead of deleting them immediately, then purge automatically once the window elapses.
 - **RHYTHM exam-data extraction** — On every completed study, writes a `<study_number>_exam.json` sidecar with whatever RHYTHM CT-protocol-registry exam-entry fields can be derived from the DICOM headers (contrast, patient age, dose, scanner, and — via curated lookup tables under `integrations/rhythm/` — clinical indication and protocol type/group). Fields it can't determine are left `null` with an explanatory note.
@@ -282,7 +282,9 @@ Both sections are optional; omitting them (or leaving them empty) disables that 
 
 ### Anonymization Profiles
 
-PixieVeil uses **profile-based anonymization** where each profile defines how DICOM fields should be transformed. Two built-in profiles are provided: `research` and `gdpr`.
+PixieVeil uses **profile-based anonymization** where each profile defines how DICOM fields should be transformed. Three built-in profiles are provided: `research`, `gdpr` and `rhythm`.
+
+> **Pseudonymized, not anonymous.** Under every profile the output is *pseudonymized* data in the sense of GDPR Art. 4(5): the anontrail and the study records (`<NNNN>.state.json`) map it back to the original PatientID, and `PSEUDO` values are reproducible with the deployment key. GDPR still applies to the exported data, and the recipient processes personal data. Treat the anontrail, the state records and `config/.pseudonym_key` as patient data.
 
 #### Field Transformation Strategies
 
@@ -297,57 +299,61 @@ Each field in a profile can use one of these transformation strategies:
 | `NEWUID` | `StudyInstanceUID: NEWUID` | Generate a fresh random DICOM UID; consistent within a processing session but may differ across sessions |
 | Literal string | `PatientName: ANON` or `InstitutionName: DEID_CENTER` | Replace all instances with the specified fixed text |
 
+#### Basic Profile baseline (all profiles)
+
+Before a profile's own field strategies matter, every profile applies a baseline modelled on the DICOM PS3.15 Annex E *Basic Application Level Confidentiality Profile*, **recursively inside every sequence item**:
+
+- **Removed** at any depth: other patient names/IDs, birth name/time, addresses, telephone/telecom, comments and free-text history, allergies, ethnic group, occupation, insurance, admission/visit/order identifiers, requesting and consulting physicians, physicians reading/of record and their identification sequences, institution address/department/code, station name, device serial number, detector/gantry/plate IDs, timezone offset, image/frame/acquisition/study comments, ROI names, contributing-equipment, original/modified-attributes and digital-signature sequences.
+- **Person names** (every PN attribute) are emptied, except the top-level ones the profile manages (`PatientName`, physician/operator names).
+- **Instance UIDs** are remapped at any depth with the same mapping as the top-level ones, so references (e.g. a slice's `ReferencedImageSequence` to its topogram, the RDSR's irradiation events) stay consistent instead of pointing back at the source PACS. Coding-scheme/class/transfer-syntax UIDs are kept.
+- **Dates and times** (every DA/TM/DT at any depth) are replaced with the processing date/time unless the profile sets `RetainStudyDate: true`.
+- **Private tags** are removed (unless `KeepPrivateTags: true`), as are overlay, curve and waveform groups.
+
+Retained on purpose (Annex E's *Retain Device Identity* / *Retain Descriptors* options): `Manufacturer`, `ManufacturerModelName`, `ProtocolName`, and the descriptions a profile keeps. `PatientAge`/`PatientSize`/`PatientWeight` and the acquisition technique stay, since dose research needs them.
+
+**Pixels are not cleaned.** Objects that may carry burned-in text — Secondary Captures such as the rendered CT Dose Report, encapsulated documents, anything with `BurnedInAnnotation=YES` — are kept locally but left out of DICOM and HTTP exports (`anonymization.export_burned_in_risk: true` to override). `BurnedInAnnotation` is only set to `NO` when `PixelBlackout` really zeroed the pixels.
+
 #### Research Profile
 
-Pseudonymized data suitable for research use while preserving medical value:
-- **Patient identifiers** → pseudonyms (deterministic, consistent per patient)
+Pseudonymized data for longitudinal research:
+- **PatientID / PatientName** → keyed pseudonyms (`ANON-<pseudonym>` for the name)
 - **Institution** → generic name `"DEID_CENTER"`
-- **Study/Series UIDs** → pseudonyms (preserves DICOM hierarchy; related files stay grouped)
-- **Study dates** → preserved (for temporal analysis)
-- **Demographics** (birthdate, sex) → cleared
-- **Personal identifiers** (physicians, operators) → cleared
-- **Pixel data** → not altered
-- **Private tags** → removed
+- **Study/Series/Frame-of-reference UIDs** → keyed pseudo-UIDs (same original → same UID across sessions)
+- **Dates** → preserved (`RetainStudyDate: true`)
+- **Age, sex, descriptions, protocol name** → kept
+- **Birth date, physicians, operators, accession number** → cleared
 
 #### GDPR Profile
 
-Maximum anonymization for strict EU GDPR data protection:
-- **Patient name** → generic `"ANON"` (no per-patient distinction)
-- **Patient ID** → pseudonym (maintains cross-file consistency for mapping only)
-- **Institution** → cleared entirely
-- **Study/Series UIDs** → fresh random UIDs per file (breaks DICOM study/series hierarchy; each file becomes independent)
-- **Study dates** → anonymized to current date
-- **Demographics** → cleared
-- **Personal identifiers** → cleared
-- **Pixel data** → **blackout** (set all pixel values to zero)
-- **Private tags** → removed
+Stricter pseudonymization (still not anonymization — see above):
+- **Patient name** → generic `"ANON"`; **Patient ID** → keyed pseudonym (for the anontrail)
+- **Institution, age, sex, study/series descriptions** → cleared
+- **Study/Series/Frame-of-reference UIDs** → fresh UIDs (consistent within a session, so a study keeps its hierarchy)
+- **Dates** → replaced with the processing date
+- **Protocol name** → removed (`RemoveTags`)
+
+#### RHYTHM Profile
+
+Required for RHYTHM export: passes RHYTHM's GDPR-strict ingest validator (`reference/uploader/ct_upload_platform/GDPR-strict.json`). Like `gdpr`, plus `RemoveTags` deletes every attribute that validator requires absent — all dates/times, device identity, descriptions, `PatientName`, `PatientID` — keeping age, weight and size for the dose record.
 
 #### Understanding Pseudonym vs. NEWUID
 
 **`PSEUDO`/`PSEUDOUID` (deterministic):**
-- Same original value always produces identical pseudonym
-- Works across multiple processing sessions
-- Enables re-identification mapping if original records are retained
+- HMAC-SHA256 under the deployment key: same original value → same pseudonym, across sessions
+- Not reversible without the key (unlike a plain hash of a guessable ID)
 - Research profile uses this for patient consistency
 
 **`NEWUID` (random):**
-- Generates random UID on first encounter
-- Reuses that UID for all files with same original UID *within current session*
-- May differ if same study is processed in separate sessions
-- GDPR profile uses this for maximum separation from originals
+- Generates a random UID on first encounter and reuses it for the same original *within the current session*
+- May differ if the same study is processed in separate sessions
 
 #### Always-Handled Fields
 
 The following are handled the same way regardless of profile:
-- **SOPInstanceUID** → unique new UID per image
-- **PatientName** → after the profile strategy runs, a non-empty result is prefixed with `ANON-` (e.g. a `PSEUDO` pseudonym becomes `ANON-<pseudonym>`)
-- **OtherPatientIDs, PatientAddress** → cleared
-- **InstitutionAddress** → cleared
-- **Sensitive tags** (ClinicalTrial*, MilitaryRank, etc.) → removed
-- **Overlay data** (60xx groups) → removed
-- **BurnedInAnnotation** → set to "NO"
-
-`PatientAge`, `PatientSize`, and `PatientWeight` are deliberately **not** cleared unconditionally — `PatientAge` still follows the active profile's strategy (`KEEP` in research, `CLEAR` in gdpr), while `PatientSize`/`PatientWeight` are left untouched by the anonymizer in both profiles, since they're not directly identifying and are often needed for research. Likewise `StudyDescription`/`SeriesDescription` follow the profile strategy (`KEEP` in research, `CLEAR` in gdpr) rather than always being replaced with a generic value.
+- **SOPInstanceUID** → keyed new UID per image (deterministic under the key, so references to it can be remapped)
+- **PatientName** → after the profile strategy runs, a non-empty result is prefixed with `ANON-`
+- **Sensitive tags** (ClinicalTrial*, MilitaryRank, RequestAttributesSequence, etc.) → removed
+- Everything in the Basic Profile baseline above
 
 ## Storage layout
 
@@ -378,7 +384,7 @@ Every successfully anonymized image appends one JSON object to the audit trail f
 The audit trail is the only link between anonymized data and its origin. It enables:
 - Tracing an anonymized study number back to the original patient and study
 - Verifying that the correct anonymization was applied to a given image
-- Responding to subject-access or deletion requests when the GDPR profile is in use
+- Responding to subject-access or erasure requests (any profile — see also `/lookup`)
 
 **The file should be stored separately from the anonymized data and access-controlled accordingly.**
 

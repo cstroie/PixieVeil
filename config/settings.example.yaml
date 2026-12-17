@@ -172,7 +172,9 @@ anonymization:
       PixelBlackout: false
       RetainStudyDate: true
     gdpr:
-      # GDPR profile: fully anonymized with strong data protection
+      # Stricter pseudonymization: names, institution, demographics,
+      # descriptions and dates removed or replaced. The output is still
+      # pseudonymized personal data under GDPR (anontrail + keyed PatientID).
       PatientName: ANON
       PatientID: PSEUDO
       PatientBirthDate: CLEAR
@@ -192,6 +194,8 @@ anonymization:
       KeepPrivateTags: false
       PixelBlackout: false
       RetainStudyDate: false
+      RemoveTags:
+        - ProtocolName
     rhythm:
       # RHYTHM CT upload platform: passes RHYTHM's own GDPR-strict ingest
       # validator (reference/uploader/ct_upload_platform/GDPR-strict.json).

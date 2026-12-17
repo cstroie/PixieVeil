@@ -265,19 +265,28 @@ class TestAnonymizeStudySeriesFields:
         assert str(ds1.StudyInstanceUID) == str(ds2.StudyInstanceUID)
         assert str(ds1.SeriesInstanceUID) == str(ds2.SeriesInstanceUID)
 
-    def test_sop_instance_uid_always_freshly_generated(self):
+    def test_sop_instance_uid_is_replaced_by_a_keyed_mapping(self):
+        # Deterministic under the key (so references to it can be remapped
+        # consistently), never the original, distinct per original.
         a = make_anonymizer()
-        ds1 = pydicom.Dataset()
-        ds1.SOPInstanceUID = "1.2.840.99999.3"
-        ds2 = pydicom.Dataset()
-        ds2.SOPInstanceUID = "1.2.840.99999.3"
+        ds1, ds2, ds3 = pydicom.Dataset(), pydicom.Dataset(), pydicom.Dataset()
+        ds1.SOPInstanceUID = ds2.SOPInstanceUID = "1.2.840.99999.3"
+        ds3.SOPInstanceUID = "1.2.840.99999.4"
+        for ds in (ds1, ds2, ds3):
+            a.anonymize_study_series_fields(ds)
+        assert str(ds1.SOPInstanceUID) == str(ds2.SOPInstanceUID) != "1.2.840.99999.3"
+        assert str(ds3.SOPInstanceUID) != str(ds1.SOPInstanceUID)
 
-        a.anonymize_study_series_fields(ds1)
-        a.anonymize_study_series_fields(ds2)
-
-        # Same original SOPInstanceUID on both, but each image gets its
-        # own new one — never mapped/cached like Study/SeriesInstanceUID.
-        assert str(ds1.SOPInstanceUID) != str(ds2.SOPInstanceUID)
+    def test_new_frame_of_reference_uid_is_shared_by_a_series(self):
+        # NEWUID used to mint a different frame of reference per slice
+        a = make_anonymizer(FrameOfReferenceUID="NEWUID")
+        slices = []
+        for _ in range(3):
+            ds = pydicom.Dataset()
+            ds.FrameOfReferenceUID = "1.2.840.99999.9"
+            a.anonymize_study_series_fields(ds)
+            slices.append(str(ds.FrameOfReferenceUID))
+        assert len(set(slices)) == 1 and slices[0] != "1.2.840.99999.9"
 
     def test_frame_of_reference_uid_deleted_when_strategy_clears_it(self):
         a = make_anonymizer(FrameOfReferenceUID=None)
