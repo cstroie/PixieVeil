@@ -16,6 +16,8 @@ import pydicom
 
 from pixieveil.config import Settings
 
+from pixieveil.redact import uid_ref
+
 logger = logging.getLogger(__name__)
 
 
@@ -106,7 +108,7 @@ class SeriesFilter:
                     # image" — a logging statement silently defeating the
                     # actual filter decision it's meant to describe.
                     series_uid = getattr(ds, "SeriesInstanceUID", "<no SeriesInstanceUID>")
-                    logger.debug(f"Filtering out non-original series: {series_uid}")
+                    logger.debug("Filtering out non-original series: %s", uid_ref(series_uid))
                     return True
 
             # Attribute-based include/exclude rules

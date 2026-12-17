@@ -20,6 +20,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 from pixieveil.config import Settings
 from pixieveil.storage.study_sidecar import StudySidecar, _now_iso
 
+from pixieveil.redact import uid_ref
+
 logger = logging.getLogger(__name__)
 
 # Per-study record of every image accepted while receiving, one hashed
@@ -243,7 +245,8 @@ class StudyManager:
                 self.number_map[self.study_counter] = original_study_uid
                 self._write_last_number(self.study_counter)
                 logger.debug(
-                    "New study %d assigned to %s", self.study_counter, original_study_uid
+                    "New study %d assigned to %s", self.study_counter,
+                    uid_ref(original_study_uid)
                 )
 
             study_number = self.study_map[original_study_uid]
@@ -258,7 +261,7 @@ class StudyManager:
                 self.series_map[series_key] = (study_number, series_number)
                 logger.debug(
                     "New series %d assigned to %s in study %d",
-                    series_number, original_series_uid, study_number,
+                    series_number, uid_ref(original_series_uid), study_number,
                 )
             else:
                 study_number, series_number = self.series_map[series_key]
@@ -577,7 +580,7 @@ class StudyManager:
                 if not state.completed and (now - state.last_received) > self.completion_timeout:
                     logger.info(
                         "Study %s timed out after %.1fs",
-                        study_uid, now - state.last_received,
+                        uid_ref(study_uid), now - state.last_received,
                     )
                     completed.append(study_uid)
                     state.completed = True

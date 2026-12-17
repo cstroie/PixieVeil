@@ -29,6 +29,42 @@ from pixieveil.dashboard.server import Dashboard
 from pixieveil.storage.storage_manager import StorageManager
 
 
+# Owner-only by default: everything PixieVeil writes — study sidecars with
+# original PatientIDs, the anontrail, logs, raw images in temp_path, export
+# ZIPs — is patient data. Override with PIXIEVEIL_UMASK (octal, e.g. 027 to
+# let a partner tool in the service's group read data/export).
+DEFAULT_UMASK = 0o077
+
+
+def apply_private_umask() -> int:
+    """Set the process umask (PIXIEVEIL_UMASK or 077) and return it."""
+    raw = os.environ.get("PIXIEVEIL_UMASK", "").strip()
+    try:
+        mask = int(raw, 8) if raw else DEFAULT_UMASK
+    except ValueError:
+        mask = DEFAULT_UMASK
+    os.umask(mask)
+    return mask
+
+
+def tighten_permissions(paths: list[Path], umask: int) -> None:
+    """Remove group/other bits the umask forbids from existing data
+    directories and log files (created before this was enforced). Files
+    inside a 0700 directory are unreachable for other users anyway."""
+    log = logging.getLogger(__name__)
+    for path in paths:
+        try:
+            if not path.exists():
+                continue
+            mode = path.stat().st_mode & 0o777
+            wanted = mode & ~umask
+            if wanted != mode:
+                path.chmod(wanted)
+                log.info("Tightened permissions on %s (%o -> %o)", path, mode, wanted)
+        except OSError as e:
+            log.warning("Could not tighten permissions on %s: %s", path, e)
+
+
 def setup_logging(settings: Settings) -> None:
     """
     Configure the root logger according to the ``logging`` section of the
@@ -105,6 +141,8 @@ async def main() -> None:
     The function runs all services concurrently and handles graceful
     shutdown when interrupted (SIGINT/SIGTERM) or cancelled.
     """
+    umask = apply_private_umask()
+
     # Load settings
     settings = Settings.load()
 
@@ -114,6 +152,20 @@ async def main() -> None:
     # Get module logger after logging is configured
     logger = logging.getLogger(__name__)
     logger.info("Starting PixieVeil application")
+
+    storage_cfg = settings.storage
+    log_file = Path(settings.logging.get("file", "pixieveil.log"))
+    data_dirs = [Path(storage_cfg.get("base_path", "./data/dicom")),
+                 Path(storage_cfg.get("temp_path", "./data/tmp")),
+                 log_file.parent,
+                 Path(settings.logging.get("anontrail", "anontrail.jsonl")).parent]
+    if storage_cfg.get("export_path"):
+        data_dirs.append(Path(storage_cfg["export_path"]))
+    else:
+        data_dirs.append(Path(storage_cfg.get("base_path", "./data/dicom")).parent / "export")
+    log_files = (sorted(log_file.parent.glob(log_file.name + "*"))
+                 if log_file.parent.exists() else [])
+    tighten_permissions(data_dirs + log_files, umask)
 
     # Create service instances
     storage_manager = StorageManager(settings)

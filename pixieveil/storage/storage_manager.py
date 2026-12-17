@@ -38,6 +38,7 @@ from pixieveil.storage.remote_storage import RemoteStorage
 from pixieveil.storage.dicom_storage import DicomStorage
 from pixieveil.storage.rhythm_storage import RhythmStorage, sha256_file
 from pixieveil.events import EventBus
+from pixieveil.redact import uid_ref
 from pixieveil.storage.zip_manager import ZipManager
 from pixieveil.processing.anonymizer import Anonymizer, burned_in_risk
 from pixieveil.processing.series_filter import SeriesFilter
@@ -628,7 +629,8 @@ class StorageManager:
             study_uid = str(ds.StudyInstanceUID)
             series_uid = str(ds.SeriesInstanceUID)
             patient_id = str(ds.PatientID) if "PatientID" in ds else "UNKNOWN"
-            logger.debug(f"Image {image_id} belongs to study {study_uid}, series {series_uid}, patient {patient_id}")
+            logger.debug("Image %s belongs to study %s, series %s",
+                         image_id, uid_ref(study_uid), uid_ref(series_uid))
 
             # Check if image should be filtered based on series criteria
             if self.series_filter.should_filter(ds):
@@ -657,7 +659,7 @@ class StorageManager:
                 with self.lock:
                     self.inc_counter('reception', 'studies')
                     self.study_size_bytes[study_uid] = 0
-                logger.debug(f"New study detected: {study_uid}")
+                logger.debug("New study detected: %s", uid_ref(study_uid))
 
             # Enforce per-study size limit (only for studies tracked this session)
             max_study_size_mb = self.settings.study.get("max_study_size_mb")
@@ -793,7 +795,7 @@ class StorageManager:
                 )
             logger.debug(f"Image {image_id} processed in {processing_time:.3f}s")
 
-            logger.info(f"Processed image {image_id} for study {study_uid}")
+            logger.debug("Processed image %s for study %04d", image_id, study_number)
 
         except Exception as e:
             logger.error(f"Failed to process image {image_id}: {e}", exc_info=True)
@@ -853,7 +855,7 @@ class StorageManager:
 
         for study_uid in completed_study_uids:
             if study_uid in self._processing_studies:
-                logger.debug("Study %s already being processed — skipping", study_uid)
+                logger.debug("Study %s already being processed — skipping", uid_ref(study_uid))
                 continue
             self._processing_studies.add(study_uid)
             with self.lock:
@@ -877,18 +879,18 @@ class StorageManager:
 
             study_number = self.study_manager.get_study_number(study_uid)
             if not study_number:
-                logger.warning("No study number found for completed study %s", study_uid)
+                logger.warning("No study number found for completed study %s", uid_ref(study_uid))
                 return
 
             study_dir = self.base_path / f"{study_number:04d}"
             if not study_dir.exists():
-                logger.warning("Study directory missing for %s: %s", study_uid, study_dir)
+                logger.warning("Study directory missing for %s: %s", uid_ref(study_uid), study_dir)
                 with self.lock:
                     self.inc_counter('errors', 'total')
                 self.study_manager.mark_study_archived(study_uid, via=None)
                 return
 
-            logger.info("Processing completed study: %04d (%s)", study_number, study_uid)
+            logger.info("Processing completed study: %04d", study_number)
             self.events.clear_progress(study_number, "receive")
             with self.lock:
                 self._recv_counts.pop(study_number, None)
@@ -985,7 +987,7 @@ class StorageManager:
             logger.info("Defacing of study %s interrupted by shutdown — it resumes on "
                         "restart", study_uid)
         except Exception:
-            logger.exception("Unexpected error processing study %s", study_uid)
+            logger.exception("Unexpected error processing study %s", uid_ref(study_uid))
         finally:
             self._processing_studies.discard(study_uid)
             # The .exam_hints.json on disk is the record from here on.

@@ -58,6 +58,20 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
+# Everything written is patient data: owner-only files (the app also sets
+# umask 077 itself; PIXIEVEIL_UMASK=027 to share data/export with a group).
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+ProtectClock=true
+ProtectHostname=true
+SystemCallArchitectures=native
+# Not set on purpose: PrivateDevices (hides /dev/nvidia* from CUDA
+# defacing) and MemoryDenyWriteExecute (breaks torch's JIT).
 LockPersonality=true
 
 [Install]

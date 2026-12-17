@@ -269,5 +269,7 @@ Copy `config/settings.example.yaml` → `config/settings.yaml`. Key sections: `d
 
 - Python 3.12+ — use built-in generics (`dict`, `list`, `tuple`) not `typing` aliases
 - `logger = logging.getLogger(__name__)` at module level; no `print()`
+- Never log original (pre-anonymization) UIDs, PatientIDs or names — log the study number, or `pixieveil.redact.uid_ref(uid)` when there is none yet
+- Files are owner-only: `cli.main()` sets umask 077 (`PIXIEVEIL_UMASK` overrides) and `tighten_permissions()` strips group/other bits from existing data dirs and logs at startup; the systemd units also set `UMask=0077`
 - No bare `except:`; log at `ERROR` before re-raising
 - `_underscore` prefix for private members, `UPPER_SNAKE` for module-level constants

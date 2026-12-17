@@ -18,6 +18,9 @@ RestartSec=5
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=pixieveil
+# Owner-only files: sidecars, logs and the anontrail are patient data.
+UMask=0077
+NoNewPrivileges=true
 
 [Install]
 WantedBy=default.target
