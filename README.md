@@ -142,12 +142,12 @@ defacing:
   enabled: false
   device: "cuda"             # "cuda", "mps" (Apple Silicon), or "cpu"
                              # falls back to cpu automatically if the device is unavailable
-  keep_backup: true          # keep anonymized-but-not-defaced series as <series>_pre_deface/; set false in production
+  keep_backup: false         # true keeps the undefaced series as <series>_pre_deface/ (debugging only)
   rotation_mode: "iop"       # "none" to skip; anything else applies IOP-based transpose (recommended)
   mask_dilation_mm: 2.0      # grow the face mask by this many mm before applying; eliminates skin-edge residue
   model_dir: ./data/nnUNet
-  body_parts: [HEAD, BRAIN, NECK, SKULL]
-  series_description_pattern: "(?i)(head|brain|skull|cranial|cerebr)"
+  #body_parts: [CUSTOMREGION]            # added to the built-in head/face list
+  #series_description_pattern: "(?i)..."  # added to the built-in patterns
 
 # Anonymization Settings
 anonymization:

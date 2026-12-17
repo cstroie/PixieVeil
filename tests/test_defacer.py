@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pydicom
 import pytest
+from pydicom.uid import CTImageStorage
 from pydicom.tag import Tag
 
 from pixieveil.processing.defacer import Defacer
@@ -43,20 +44,24 @@ class TestConfig:
     def test_defaults(self, tmp_path):
         d = Defacer(None, temp_path=tmp_path)
         assert d.enabled is False
-        assert d.keep_backup is True
+        # no undefaced copy of a face left on disk unless asked for
+        assert d.keep_backup is False
         assert d.rotation_mode == "iop"
         assert d.mask_dilation_mm == 2.0
         assert d.model_dir is None
-        assert d._body_parts == {"HEAD", "BRAIN", "NECK", "SKULL"}
+        assert {"HEAD", "BRAIN", "NECK", "SKULL", "SINUS", "ORBIT",
+                "MAXILLOFACIAL", "IAC", "TEMPORALBONE", "HEADNECK"} <= d._body_parts
 
-    def test_body_parts_uppercased(self, tmp_path):
-        d = Defacer({"body_parts": ["head", "Neck"]}, temp_path=tmp_path)
-        assert d._body_parts == {"HEAD", "NECK"}
+    def test_configured_body_parts_add_to_builtin_list(self, tmp_path):
+        # a narrower site list must never switch off a built-in head region
+        d = Defacer({"body_parts": ["head", "Neck", "custom part"]}, temp_path=tmp_path)
+        assert {"HEAD", "NECK", "CUSTOMPART", "SINUS", "SKULL"} <= d._body_parts
 
-    def test_custom_description_pattern_compiled(self, tmp_path):
+    def test_custom_description_pattern_adds_to_builtin(self, tmp_path):
         d = Defacer({"series_description_pattern": r"custom-pattern"}, temp_path=tmp_path)
-        assert d._desc_re.search("this has custom-pattern in it")
-        assert not d._desc_re.search("nothing relevant here")
+        assert d._desc_matches("this has custom-pattern in it")
+        assert d._desc_matches("Brain Routine")
+        assert not d._desc_matches("nothing relevant here")
 
     def test_model_dir_resolved_from_config(self, tmp_path):
         d = Defacer({"model_dir": str(tmp_path / "models")}, temp_path=tmp_path)
@@ -166,6 +171,75 @@ class TestIsHeadScan:
         (series_dir / "0_dir.dcm").mkdir()
         write_minimal_dicom(series_dir / "1_good.dcm", BodyPartExamined="HEAD")
         assert d.is_head_scan(series_dir) is True
+
+
+class TestIsHeadScanFailClosed:
+    """The gdpr/rhythm profiles blank SeriesDescription/ProtocolName before
+    defacing runs, so classification must use the pre-anonymization hints,
+    and a volume with no evidence at all must be defaced, not exported."""
+
+    def test_hint_description_detects_head_on_blanked_file(self, tmp_path):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm", SOPClassUID=CTImageStorage,
+                             SeriesDescription="")
+        assert d.is_head_scan(series_dir, hints={"series_description": "CEREBRAL 5.0 H31s"})
+
+    def test_hint_protocol_name_detects_head(self, tmp_path):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm", BodyPartExamined="")
+        assert d.is_head_scan(series_dir, hints={"protocol_name": "Sinus_Spiral"})
+
+    def test_hint_body_part_detects_head(self, tmp_path):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm")
+        assert d.is_head_scan(series_dir, hints={"body_part": "Head & Neck"})
+
+    @pytest.mark.parametrize("bp", ["SINUS", "ORBIT", "IAC", "TEMPORALBONE",
+                                    "MAXILLOFACIAL", "HEADNECK", "ear"])
+    def test_face_bearing_body_parts(self, tmp_path, bp):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm", BodyPartExamined=bp)
+        assert d.is_head_scan(series_dir)
+
+    @pytest.mark.parametrize("desc", ["Mastoid 0.6 H70h", "Orbits axial",
+                                      "Petrous bone", "NASAL BONES", "Face 3D"])
+    def test_face_bearing_descriptions(self, tmp_path, desc):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm", SeriesDescription=desc)
+        assert d.is_head_scan(series_dir)
+
+    @pytest.mark.parametrize("desc", ["Linear abdomen", "Surface chest", "Nuclear"])
+    def test_word_boundaries_avoid_false_hits(self, tmp_path, desc):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm", BodyPartExamined="ABDOMEN",
+                             SeriesDescription=desc)
+        assert not d.is_head_scan(series_dir)
+
+    def test_ct_volume_with_no_evidence_is_treated_as_head(self, tmp_path):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm", SOPClassUID=CTImageStorage)
+        assert d.is_head_scan(series_dir) is True
+
+    def test_known_non_head_body_part_is_not_head(self, tmp_path):
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm", SOPClassUID=CTImageStorage,
+                             BodyPartExamined="CHEST")
+        assert d.is_head_scan(series_dir) is False
+
+    def test_secondary_capture_with_no_evidence_is_not_head(self, tmp_path):
+        # the Dose Report screenshot: not a volume, nothing to deface
+        d = make_defacer(tmp_path)
+        series_dir = tmp_path / "0001" / "0001"
+        write_minimal_dicom(series_dir / "img1.dcm")
+        assert d.is_head_scan(series_dir) is False
 
 
 class TestIsTopogram:

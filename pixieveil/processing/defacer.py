@@ -40,8 +40,40 @@ class DefacingCancelled(Exception):
     is left untouched (not marked defaced), so it is retried on restart."""
 
 
-# DICOM tags used for head-scan detection
-_HEAD_BODY_PARTS = {"HEAD", "BRAIN", "NECK", "SKULL"}
+# DICOM tags used for head-scan detection. Always applied, in addition to
+# whatever ``defacing.body_parts`` / ``series_description_pattern`` add: a
+# narrower site config must never switch off detection of a face-bearing
+# region (a missed head scan is exported with the face in the pixels).
+_HEAD_BODY_PARTS = frozenset({
+    "HEAD", "BRAIN", "NECK", "SKULL", "HEADNECK", "HEAD_NECK", "HEADANDNECK",
+    "SINUS", "SINUSES", "PARANASALSINUS", "ORBIT", "ORBITS", "FACE",
+    "MAXILLOFACIAL", "MAXILLA", "MANDIBLE", "JAW", "TMJ", "EAR", "IAC",
+    "TEMPORALBONE", "PETROUS", "MASTOID", "NOSE", "NASOPHARYNX", "PHARYNX",
+    "LARYNX", "THYROID", "DENTAL", "TEETH", "CIRCLEOFWILLIS", "CAROTID",
+    "WHOLEBODY",
+})
+_HEAD_DESC_PATTERN = (
+    r"(?i)(head|brain|skull|cran|cerebr|neuro|sinus|orbit|\bfac(e|ial)\b|maxill"
+    r"|mandib|dental|\btmj\b|\bear\b|\biac\b|mastoid|petro|temporal\s*bone"
+    r"|\bnas(al|o)|pharyn|laryn|neck|carotid|willis|whole\s*body)"
+)
+# SOP classes that carry a reconstructable volume. A series of one of these
+# with *no* body-part / description evidence either way is treated as a head
+# scan (fail closed): defacing a non-head volume finds no face and is
+# harmless, missing a head is a data breach.
+_VOLUME_SOP_CLASSES = frozenset({
+    "1.2.840.10008.5.1.4.1.1.2",      # CT Image
+    "1.2.840.10008.5.1.4.1.1.2.1",    # Enhanced CT Image
+    "1.2.840.10008.5.1.4.1.1.2.2",    # Legacy Converted Enhanced CT Image
+    "1.2.840.10008.5.1.4.1.1.4",      # MR Image
+    "1.2.840.10008.5.1.4.1.1.4.1",    # Enhanced MR Image
+    "1.2.840.10008.5.1.4.1.1.4.4",    # Legacy Converted Enhanced MR Image
+})
+
+
+def _norm_body_part(value: object) -> str:
+    """``"Head & Neck"`` → ``"HEADNECK"``: upper-case, letters/digits only."""
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
 
 
 def _safe_uid_stem(uid: str) -> str:
@@ -160,7 +192,7 @@ class Defacer:
         """
         cfg = config or {}
         self.enabled: bool = cfg.get("enabled", False)
-        self.keep_backup: bool = cfg.get("keep_backup", True)
+        self.keep_backup: bool = cfg.get("keep_backup", False)
         self.rotation_mode: str = cfg.get("rotation_mode", "iop")
         self.mask_dilation_mm: float = float(cfg.get("mask_dilation_mm", 2.0))
         self.temp_path: Path | None = temp_path
@@ -168,12 +200,16 @@ class Defacer:
         raw_model_dir = cfg.get("model_dir", None)
         self.model_dir: Path | None = Path(raw_model_dir) if raw_model_dir else None
 
-        body_parts = cfg.get("body_parts", list(_HEAD_BODY_PARTS))
-        self._body_parts: set = {bp.upper() for bp in body_parts}
+        body_parts = cfg.get("body_parts") or []
+        self._body_parts: set = (
+            {_norm_body_part(bp) for bp in body_parts}
+            | {_norm_body_part(bp) for bp in _HEAD_BODY_PARTS}
+        )
 
-        desc_pattern = cfg.get("series_description_pattern",
-                               r"(?i)(head|brain|skull|cranial|cerebr)")
-        self._desc_re: re.Pattern = re.compile(desc_pattern)
+        desc_pattern = cfg.get("series_description_pattern")
+        self._desc_res: list[re.Pattern] = [re.compile(_HEAD_DESC_PATTERN)]
+        if desc_pattern:
+            self._desc_res.append(re.compile(desc_pattern))
 
         self.device: str = self._resolve_device(cfg.get("device", "cuda"))
 
@@ -232,14 +268,30 @@ class Defacer:
     # Head-scan detection
     # ------------------------------------------------------------------
 
-    def is_head_scan(self, series_dir: Path) -> bool:
+    def _desc_matches(self, text: str) -> bool:
+        return bool(text) and any(r.search(text) for r in self._desc_res)
+
+    def is_head_scan(self, series_dir: Path, hints: dict | None = None) -> bool:
         """
         Return True if the series looks like a head scan.
 
-        Reads the first readable DICOM file in series_dir and checks:
-        - BodyPartExamined against the configured body_parts list
-        - SeriesDescription against the configured regex pattern
+        Reads the first readable DICOM file in series_dir and checks, in order:
+
+        - BodyPartExamined against the head body parts (built-in list plus
+          the configured ``body_parts``), on the file and on the
+          pre-anonymization ``hints``;
+        - SeriesDescription / ProtocolName against the head patterns, on the
+          file and on the ``hints``. This matters: the ``gdpr`` and ``rhythm``
+          profiles blank SeriesDescription/ProtocolName before this runs, so
+          the stored file alone usually has nothing to match;
+        - fail closed: a CT/MR volume with no body part and no description at
+          all (neither on the file nor in the hints) is treated as a head scan.
+
+        *hints* is this series' entry of ``.exam_hints.json`` — the raw
+        ``series_description`` / ``protocol_name`` / ``body_part`` captured
+        before anonymization.
         """
+        hints = hints or {}
         for f in sorted(series_dir.iterdir()):
             if not f.is_file():
                 continue
@@ -248,14 +300,28 @@ class Defacer:
             except Exception:
                 continue
 
-            body_part = str(getattr(ds, "BodyPartExamined", "")).upper().strip()
-            if body_part and body_part in self._body_parts:
-                logger.debug("Head scan detected by BodyPartExamined=%r in %s", body_part, series_dir)
-                return True
+            body_parts = [_norm_body_part(getattr(ds, "BodyPartExamined", "")),
+                          _norm_body_part(hints.get("body_part"))]
+            for bp in body_parts:
+                if bp and bp in self._body_parts:
+                    logger.debug("Head scan detected by BodyPartExamined=%r in %s",
+                                 bp, series_dir)
+                    return True
 
-            description = str(getattr(ds, "SeriesDescription", ""))
-            if description and self._desc_re.search(description):
-                logger.debug("Head scan detected by SeriesDescription=%r in %s", description, series_dir)
+            texts = [str(getattr(ds, "SeriesDescription", "") or ""),
+                     str(getattr(ds, "ProtocolName", "") or ""),
+                     str(hints.get("series_description") or ""),
+                     str(hints.get("protocol_name") or "")]
+            for text in texts:
+                if self._desc_matches(text):
+                    logger.debug("Head scan detected by description %r in %s",
+                                 text, series_dir)
+                    return True
+
+            if (str(getattr(ds, "SOPClassUID", "")) in _VOLUME_SOP_CLASSES
+                    and not any(body_parts) and not any(t.strip() for t in texts)):
+                logger.warning("Series %s has no body part or description — "
+                               "treating it as a head scan (fail closed)", series_dir)
                 return True
 
             # Only need one representative file

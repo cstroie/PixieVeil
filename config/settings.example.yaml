@@ -116,16 +116,18 @@ series_filter:
 defacing:
   enabled: false
   device: "cuda"             # "cuda" (GPU), "mps" (Apple Silicon), or "cpu"; falls back to cpu automatically
-  keep_backup: true          # keep anonymized-but-not-defaced series as <series>_pre_deface/; set false in production
+  keep_backup: false         # true keeps the undefaced series as <series>_pre_deface/ (debugging only — it still shows the face)
   rotation_mode: "iop"       # "none" to skip; anything else applies IOP-based transpose (recommended)
   mask_dilation_mm: 2.0      # grow the face mask by this many mm before applying; eliminates skin-edge residue
   model_dir: ./data/nnUNet
-  body_parts:                # BodyPartExamined values that indicate a head scan (case-insensitive)
-    - HEAD
-    - BRAIN
-    - NECK
-    - SKULL
-  series_description_pattern: "(?i)(head|brain|skull|cranial|cerebr)"
+  # Head-scan detection. A built-in list of face-bearing regions (HEAD, BRAIN,
+  # NECK, SKULL, SINUS, ORBIT, MAXILLOFACIAL, IAC, TEMPORALBONE, ...) and
+  # description patterns (head, brain, sinus, orbit, mastoid, ...) is always
+  # applied; the two keys below only ADD to it. Detection uses the raw
+  # (pre-anonymization) SeriesDescription/ProtocolName/BodyPartExamined, and
+  # a CT/MR series with no body part and no description is defaced anyway.
+  #body_parts: [CUSTOMREGION]
+  #series_description_pattern: "(?i)my-site-head-protocol"
 
 # Logging
 logging:

@@ -686,6 +686,10 @@ class StorageManager:
                 "protocol_name": str(getattr(ds, "ProtocolName", "") or "").strip(),
                 "study_description": str(getattr(ds, "StudyDescription", "") or "").strip(),
                 "series_description": str(getattr(ds, "SeriesDescription", "") or "").strip(),
+                # per-series head-scan evidence for the defacer, which only
+                # sees the anonymized files (descriptions blanked)
+                "series_protocol_name": str(getattr(ds, "ProtocolName", "") or "").strip(),
+                "body_part": str(getattr(ds, "BodyPartExamined", "") or "").strip(),
             }
 
             # Anonymize the DICOM dataset
@@ -1048,10 +1052,15 @@ class StorageManager:
         for k in self._EXAM_HINT_STUDY_KEYS:
             if raw.get(k) and not h["study"].get(k):
                 h["study"][k] = raw[k]
-        sd = raw.get("series_description")
         skey = str(series_number)
-        if sd and not h["series"].get(skey):
-            h["series"][skey] = {"series_description": sd}
+        entry = h["series"].setdefault(skey, {})
+        for raw_key, key in (("series_description", "series_description"),
+                             ("series_protocol_name", "protocol_name"),
+                             ("body_part", "body_part")):
+            if raw.get(raw_key) and not entry.get(key):
+                entry[key] = raw[raw_key]
+        if not entry:
+            del h["series"][skey]
 
     @staticmethod
     def _flush_exam_hints_sync(study_dir: Path, hints: Optional[dict]) -> None:
@@ -1098,6 +1107,11 @@ class StorageManager:
             d for d in sorted(study_dir.iterdir())
             if d.is_dir() and not d.name.endswith("_pre_deface")
         ]
+        # Raw (pre-anonymization) description / body part per series folder —
+        # the stored files have them blanked under the gdpr/rhythm profiles.
+        series_hints = ((self._exam_hints.get(study_uid)
+                         or self._load_exam_hints_sync(study_dir) or {})
+                        .get("series") or {})
         for idx, series_dir in enumerate(series_dirs):
             if not classify_only:
                 self.events.progress(study_number, "deface", idx, len(series_dirs),
@@ -1121,7 +1135,8 @@ class StorageManager:
                     self.study_manager.set_series_classification(
                         study_uid, orig_series_uid, is_head=False, is_topogram=True
                     )
-            elif self.defacer.is_head_scan(series_dir):
+            elif self.defacer.is_head_scan(series_dir,
+                                           hints=series_hints.get(str(series_number))):
                 if orig_series_uid:
                     self.study_manager.set_series_classification(
                         study_uid, orig_series_uid, is_head=True, is_topogram=False

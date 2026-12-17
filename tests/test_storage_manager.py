@@ -540,6 +540,36 @@ class TestExamHints:
         assert h["series"] == {"1": {"series_description": "S1"},
                                "2": {"series_description": "S2"}}
 
+    def test_merge_mem_keeps_per_series_head_evidence(self, storage_manager):
+        sm = storage_manager
+        sm._merge_exam_hints_mem("u", 3, {"series_description": "",
+                                          "series_protocol_name": "Sinus",
+                                          "body_part": "SINUS"})
+        assert sm._exam_hints["u"]["series"] == {"3": {"protocol_name": "Sinus",
+                                                        "body_part": "SINUS"}}
+
+    def test_deface_study_classifies_blanked_series_from_hints(self, storage_manager):
+        # gdpr/rhythm blank SeriesDescription before defacing runs: the
+        # stored file has no head evidence, only the raw hint does.
+        from pydicom.uid import CTImageStorage
+        sm = storage_manager
+        sc = register_study(sm, 1, "complete")
+        sm.study_manager._base_path = sm.base_path
+        for i, bp in ((1, "CHEST"), (2, "CHEST")):
+            sc.add_series(f"series-uid-{i}", i, f"anon-{i}")
+            write_minimal_dicom(sm.base_path / "0001" / f"{i:04d}" / "img.dcm",
+                                SOPClassUID=CTImageStorage, BodyPartExamined=bp)
+        sm._flush_exam_hints_sync(sm.base_path / "0001", {
+            "study": {}, "series": {"2": {"series_description": "Cerebral 5.0"}}})
+
+        untracked = sm._deface_study("study-uid-1", 1, sm.base_path / "0001",
+                                     classify_only=True)
+
+        assert untracked is False
+        assert sc.has_undefaced_head_series()
+        heads = {uid: rec.is_head for uid, rec in sc.series.items()}
+        assert heads == {"series-uid-1": False, "series-uid-2": True}
+
     def test_flush_and_load_round_trip(self, storage_manager, tmp_path):
         study_dir = tmp_path / "0001"
         study_dir.mkdir()
