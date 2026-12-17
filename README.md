@@ -2,6 +2,8 @@
 
 PixieVeil is a DICOM anonymization server. It receives DICOM images from medical modalities via C-STORE, anonymizes them according to DICOM PS3.15 standards, organizes them into a numbered study/series/image hierarchy, and holds completed studies ready for a manual export to a remote DICOM node, an HTTP endpoint, or the RHYTHM CT upload platform. A built-in web dashboard provides real-time processing metrics and is where each study's export is triggered.
 
+> **Intended purpose.** De-identification, defacing and transfer of CT/MR studies for research and population-level dose-registry submission. PixieVeil is **not a medical device**: it is not intended for diagnosis, treatment, monitoring, or decisions about an individual patient, including that patient's radiation dose. Its output is **pseudonymized** personal data. See [COMPLIANCE.md](COMPLIANCE.md).
+
 ## Features
 
 - **DICOM SCP** — Receives CT, MR, and Secondary Capture images via C-STORE (pynetdicom). Verifies connectivity with C-ECHO.

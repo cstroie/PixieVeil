@@ -163,7 +163,7 @@
                         <h3>Anonymization profiles — dicom_anonymization</h3>
                         <p>Inspired by <a href="https://github.com/jsfakian/dicom_anonymization" target="_blank" rel="noopener">dicom_anonymization</a>
                             by jsfakian (MIT License), which introduced the JSON-profile approach, deterministic
-                            salt-based pseudonymisation and the GDPR-strict profile concept adopted here.</p>
+                            salted pseudonymisation (a keyed HMAC here) and the GDPR-strict profile concept adopted here.</p>
                     </div>
                 </div>
             </div>
@@ -177,6 +177,20 @@
                 <div class="pkgs" id="pkgs-core"></div>
                 <div class="sub-title">Defacing (optional <span class="mono">[deface]</span> extra)</div>
                 <div class="pkgs" id="pkgs-deface"></div>
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="card-head"><h2>Intended purpose</h2></div>
+            <div class="card-body">
+                <p>PixieVeil prepares CT/MR studies for <strong>research and population-level dose-registry
+                    submission</strong>: it de-identifies them, defaces head scans, extracts acquisition and dose
+                    parameters, and transfers them on an operator's request.</p>
+                <p>It is <strong>not a medical device</strong> and is not intended for diagnosis, treatment,
+                    monitoring or any decision about an individual patient, including that patient's radiation
+                    dose. Dose values it shows are extracted or estimated from DICOM headers for registry use.
+                    The output is <strong>pseudonymized</strong>, not anonymous, personal data: the deploying
+                    institution remains the controller under the GDPR. See <span class="mono">COMPLIANCE.md</span>.</p>
             </div>
         </section>
 
