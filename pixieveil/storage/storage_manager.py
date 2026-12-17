@@ -23,6 +23,7 @@ import threading
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Dict, Any, Optional, Tuple, List
 
 import pydicom
@@ -38,7 +39,7 @@ from pixieveil.storage.dicom_storage import DicomStorage
 from pixieveil.storage.rhythm_storage import RhythmStorage, sha256_file
 from pixieveil.events import EventBus
 from pixieveil.storage.zip_manager import ZipManager
-from pixieveil.processing.anonymizer import Anonymizer
+from pixieveil.processing.anonymizer import Anonymizer, burned_in_risk
 from pixieveil.processing.series_filter import SeriesFilter
 from pixieveil.processing.defacer import Defacer, DefacingCancelled
 from pixieveil.processing.exam_extractor import ExamExtractor
@@ -1766,6 +1767,7 @@ class StorageManager:
                 study_dir,
                 progress=lambda done, total: self.events.progress(
                     study_number, "dicom", done, total),
+                exclude=self._burned_in_export_exclude(),
             )
             if success:
                 image_count = await asyncio.to_thread(self._count_images_sync, study_dir)
@@ -1794,6 +1796,33 @@ class StorageManager:
             self.events.clear_progress(study_number, "dicom", "rhythm", "zip")
             with self.lock:
                 self._active_exporting -= 1
+
+    def _burned_in_export_exclude(self) -> Optional[Callable[[Path], bool]]:
+        """Export filter for the DICOM and HTTP paths: drop every object that
+        may carry PHI burned into its pixels (``anonymizer.burned_in_risk``
+        — Secondary Captures such as the rendered Dose Report, documents,
+        ``BurnedInAnnotation=YES``). Tag anonymization can't clean pixels, so
+        these never leave unless ``anonymization.export_burned_in_risk`` is
+        explicitly true. An unreadable ``.dcm`` is excluded too (fail safe).
+        """
+        if self.settings.anonymization.get("export_burned_in_risk", False):
+            return None
+
+        def exclude(path: Path) -> bool:
+            if path.suffix.lower() != ".dcm":
+                return False
+            try:
+                ds = pydicom.dcmread(path, stop_before_pixels=True, force=True)
+            except Exception:
+                logger.warning("Excluding unreadable file from export: %s", path.name)
+                return True
+            reason = burned_in_risk(ds)
+            if reason:
+                logger.info("Excluding %s/%s from export: %s",
+                            path.parent.name, path.name, reason)
+                return True
+            return False
+        return exclude
 
     # The only statuses a study may be exported in. Everything else is
     # still moving through the pipeline (a ``defacing`` study can hold a
@@ -1846,7 +1875,8 @@ class StorageManager:
                 self.export_path.mkdir, parents=True, exist_ok=True
             )
             zip_path = await self.zip_manager.create_zip(
-                f"{study_number:04d}", self.export_path, source_dir=study_dir
+                f"{study_number:04d}", self.export_path, source_dir=study_dir,
+                exclude=self._burned_in_export_exclude(),
             )
             if not zip_path:
                 with self.lock:

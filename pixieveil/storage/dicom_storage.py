@@ -51,7 +51,8 @@ class DicomStorage:
         self.enabled: bool = bool(self.host and self.port)
 
     async def send_study(self, study_dir: Path,
-                         progress: Optional[ProgressFn] = None) -> bool:
+                         progress: Optional[ProgressFn] = None,
+                         exclude: Optional[Callable[[Path], bool]] = None) -> bool:
         """
         Send all DICOM files in *study_dir* to the configured remote node.
 
@@ -60,14 +61,17 @@ class DicomStorage:
 
         Returns True if every file was sent successfully, False otherwise.
         *progress*, if given, is called as ``progress(done, total)`` after
-        each file (from the worker thread).
+        each file (from the worker thread). *exclude*, if given, is called
+        with each candidate file; True leaves it out (e.g. objects that may
+        carry burned-in PHI).
         """
         if not self.enabled:
             return False
-        return await asyncio.to_thread(self._send_study_sync, study_dir, progress)
+        return await asyncio.to_thread(self._send_study_sync, study_dir, progress, exclude)
 
     def _send_study_sync(self, study_dir: Path,
-                         progress: Optional[ProgressFn] = None) -> bool:
+                         progress: Optional[ProgressFn] = None,
+                         exclude: Optional[Callable[[Path], bool]] = None) -> bool:
         """Blocking C-STORE transfer — runs in a thread pool."""
         if self.host is None or self.port is None:
             # send_study() already guards on self.enabled before offloading
@@ -81,6 +85,7 @@ class DicomStorage:
             f for f in sorted(study_dir.rglob("*.dcm"))
             if f.is_file()
             and not any(part.endswith("_pre_deface") for part in f.parts)
+            and not (exclude is not None and exclude(f))
         ]
         if not dcm_files:
             logger.warning("No DICOM files to send in %s", study_dir)

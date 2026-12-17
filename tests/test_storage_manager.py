@@ -1,4 +1,5 @@
 import pytest
+from pydicom.uid import CTImageStorage
 """Unit tests for StorageManager: study-dir resolution, quota enforcement,
 the DICOM patient-field write-back, and the manual-export "not configured"
 guard rails. Export/upload/defacing stay disabled throughout (see
@@ -758,13 +759,70 @@ class TestManualExportBlockedOnDefacingFailure:
 
         sm = self._manager_with_dicom_configured(tmp_path)
         register_study(sm, 1, "ready")
-        write_minimal_dicom(sm.base_path / "0001" / "0001" / "img1.dcm")
+        write_minimal_dicom(sm.base_path / "0001" / "0001" / "img1.dcm",
+                            SOPClassUID=CTImageStorage)
         install_fake_ae(monkeypatch, FakeAssociation())
 
         result = asyncio.run(sm.manual_send_dicom(1))
 
         assert "defacing did not complete" not in result.get("message", "")
         assert result["ok"] is True
+
+
+class TestBurnedInExportExclusion:
+    """Secondary Captures (the rendered Dose Report), documents and
+    BurnedInAnnotation=YES objects may carry PHI in the pixels — tag
+    anonymization can't clean that, so DICOM/HTTP exports leave them out."""
+
+    def _study(self, sm):
+        register_study(sm, 1, "ready")
+        d = sm.base_path / "0001"
+        write_minimal_dicom(d / "0001" / "ct.dcm", SOPClassUID=CTImageStorage)
+        write_minimal_dicom(d / "0002" / "sc.dcm")                     # SC
+        write_minimal_dicom(d / "0003" / "flagged.dcm", SOPClassUID=CTImageStorage,
+                            BurnedInAnnotation="YES")
+        return d
+
+    def test_exclude_predicate(self, storage_manager):
+        d = self._study(storage_manager)
+        exclude = storage_manager._burned_in_export_exclude()
+        assert exclude(d / "0001" / "ct.dcm") is False
+        assert exclude(d / "0002" / "sc.dcm") is True
+        assert exclude(d / "0003" / "flagged.dcm") is True
+
+    def test_opt_in_disables_the_filter(self, storage_manager):
+        storage_manager.settings.anonymization["export_burned_in_risk"] = True
+        assert storage_manager._burned_in_export_exclude() is None
+
+    def test_http_zip_leaves_out_risky_objects(self, storage_manager, monkeypatch):
+        import zipfile
+        sm = storage_manager
+        self._study(sm)
+        sm.remote_storage.enabled = True
+
+        names: list[str] = []
+
+        async def fake_upload(path, name):
+            # read it now: retention is off, so the ZIP is purged on success
+            names.extend(zipfile.ZipFile(path).namelist())
+            return True
+        monkeypatch.setattr(sm.remote_storage, "upload_file", fake_upload)
+
+        result = asyncio.run(sm.manual_upload_http(1))
+        assert result["ok"] is True, result
+        assert any(n.endswith("ct.dcm") for n in names)
+        assert not any(n.endswith(("sc.dcm", "flagged.dcm")) for n in names)
+
+    def test_dicom_send_leaves_out_risky_objects(self, tmp_path, monkeypatch):
+        from .test_dicom_storage import FakeAssociation, install_fake_ae
+        sm = TestManualExportBlockedOnDefacingFailure._manager_with_dicom_configured(
+            TestManualExportBlockedOnDefacingFailure(), tmp_path)
+        self._study(sm)
+        assoc = FakeAssociation()
+        install_fake_ae(monkeypatch, assoc)
+
+        assert asyncio.run(sm.manual_send_dicom(1))["ok"] is True
+        assert len(assoc.sent_sop_uids) == 1
 
 
 class TestDefacingDisabled:

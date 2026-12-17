@@ -137,6 +137,12 @@ logging:
 
 anonymization:
   profile: "research"
+  # Objects that may carry PHI burned into the pixels — Secondary Captures
+  # (e.g. the rendered CT Dose Report), encapsulated documents, anything with
+  # BurnedInAnnotation=YES — are kept locally (their header/RDSR content still
+  # feeds the exam record) but left out of DICOM and HTTP exports. Tag
+  # anonymization cannot clean pixels; set true only if you review them.
+  #export_burned_in_risk: false
   profiles:
     research:
       # Research profile: pseudonymized data with preserved study dates

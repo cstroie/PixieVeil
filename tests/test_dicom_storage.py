@@ -228,7 +228,7 @@ class TestSendStudyDelegation:
         storage = make_storage()
         calls = []
 
-        def fake_sync(study_dir, progress=None):
+        def fake_sync(study_dir, progress=None, exclude=None):
             calls.append(study_dir)
             return True
 

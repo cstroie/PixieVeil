@@ -28,6 +28,40 @@ logger = logging.getLogger(__name__)
 _DatasetT = TypeVar("_DatasetT", bound=pydicom.Dataset)
 
 
+# Secondary Capture family: rendered screens (dose reports, 3D snapshots,
+# scanned documents) that typically carry patient demographics burned into
+# the pixels, which tag-level anonymization cannot touch.
+SECONDARY_CAPTURE_SOP_CLASSES = frozenset({
+    "1.2.840.10008.5.1.4.1.1.7",       # Secondary Capture Image
+    "1.2.840.10008.5.1.4.1.1.7.1",     # Multi-frame Single Bit SC
+    "1.2.840.10008.5.1.4.1.1.7.2",     # Multi-frame Grayscale Byte SC
+    "1.2.840.10008.5.1.4.1.1.7.3",     # Multi-frame Grayscale Word SC
+    "1.2.840.10008.5.1.4.1.1.7.4",     # Multi-frame True Color SC
+    "1.2.840.10008.5.1.4.1.1.104.1",   # Encapsulated PDF
+})
+
+
+def burned_in_risk(ds: pydicom.Dataset) -> Optional[str]:
+    """Why *ds* may carry PHI burned into its pixels, or None.
+
+    Used to keep such objects out of the DICOM/HTTP exports (the RHYTHM
+    export already ships CT images only). Their header content is still
+    available locally — e.g. ExamExtractor reads the RDSR content tree that
+    Siemens attaches to its Dose Report Secondary Capture.
+    """
+    if str(getattr(ds, "BurnedInAnnotation", "") or "").upper() == "YES":
+        return "BurnedInAnnotation is YES"
+    sop = str(getattr(ds, "SOPClassUID", "") or "")
+    if sop in SECONDARY_CAPTURE_SOP_CLASSES:
+        return "secondary capture / document object"
+    if str(getattr(ds, "Modality", "") or "").upper() in {"SC", "OT", "DOC"}:
+        return f"modality {ds.Modality}"
+    image_type = [str(v).upper() for v in (getattr(ds, "ImageType", None) or [])]
+    if "SECONDARY" in image_type[:1] or "SCREEN SAVE" in " ".join(image_type):
+        return "ImageType marks a secondary/screen image"
+    return None
+
+
 class Anonymizer:
     """
     Handles DICOM dataset anonymization operations using profile-based configuration.
@@ -260,11 +294,13 @@ class Anonymizer:
         # the rhythm profile needs StudyDate/etc. *absent*, not replaced.
         self.strip_tags(ds)
 
-        # Burned In Annotation
-        if "BurnedInAnnotation" in ds:
+        # Burned In Annotation: only claim "NO" when the pixels really were
+        # cleaned. Otherwise keep what the modality said — overwriting a
+        # "YES" would hide burned-in PHI from every downstream check
+        # (including burned_in_risk(), which keeps such objects out of
+        # exports).
+        if self.profile.PixelBlackout and "PixelData" in ds:
             ds.BurnedInAnnotation = "NO"
-        elif (0x0028, 0x0301) in ds:
-            ds[0x0028, 0x0301].value = "NO"
 
         logger.debug(f"Successfully anonymized image using profile with PixelBlackout={self.profile.PixelBlackout}")
         return ds

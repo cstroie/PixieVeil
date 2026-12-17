@@ -416,12 +416,14 @@ class TestHandlePixelBlackout:
 
 
 class TestAnonymizeIntegration:
-    def test_burned_in_annotation_forced_to_no(self):
+    def test_burned_in_annotation_yes_is_not_overwritten(self):
+        # Claiming "NO" without cleaning the pixels would hide burned-in PHI
+        # from burned_in_risk() and every downstream consumer.
         a = make_anonymizer()
         ds = pydicom.Dataset()
         ds.BurnedInAnnotation = "YES"
         a.anonymize(ds)
-        assert str(ds.BurnedInAnnotation) == "NO"
+        assert str(ds.BurnedInAnnotation) == "YES"
 
     def test_returns_the_same_dataset_instance(self):
         a = make_anonymizer()
@@ -443,3 +445,30 @@ class TestAnonymizeIntegration:
     def test_unmapped_uid_lookup_returns_none(self):
         a = make_anonymizer()
         assert a.get_study_uid_mapping("never-seen") is None
+
+
+class TestBurnedInRisk:
+    def _ds(self, **kw):
+        ds = pydicom.Dataset()
+        for k, v in kw.items():
+            setattr(ds, k, v)
+        return ds
+
+    def test_ct_image_is_clean(self):
+        from pixieveil.processing.anonymizer import burned_in_risk
+        assert burned_in_risk(self._ds(SOPClassUID="1.2.840.10008.5.1.4.1.1.2",
+                                       Modality="CT",
+                                       ImageType=["ORIGINAL", "PRIMARY", "AXIAL"])) is None
+
+    @pytest.mark.parametrize("kw", [
+        {"SOPClassUID": "1.2.840.10008.5.1.4.1.1.7", "Modality": "CT"},
+        {"SOPClassUID": "1.2.840.10008.5.1.4.1.1.104.1", "Modality": "DOC"},
+        {"SOPClassUID": "1.2.840.10008.5.1.4.1.1.2", "BurnedInAnnotation": "YES"},
+        {"SOPClassUID": "1.2.840.10008.5.1.4.1.1.2", "Modality": "OT"},
+        {"SOPClassUID": "1.2.840.10008.5.1.4.1.1.2", "ImageType": ["SECONDARY", "OTHER"]},
+        {"SOPClassUID": "1.2.840.10008.5.1.4.1.1.2",
+         "ImageType": ["DERIVED", "SECONDARY", "SCREEN SAVE"]},
+    ])
+    def test_risky_objects(self, kw):
+        from pixieveil.processing.anonymizer import burned_in_risk
+        assert burned_in_risk(self._ds(**kw))
