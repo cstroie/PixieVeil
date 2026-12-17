@@ -535,10 +535,10 @@ class Anonymizer:
 
         # FrameOfReferenceUID
         if "FrameOfReferenceUID" in ds:
-            new_value = self.apply_uid_mapping(str(ds.FrameOfReferenceUID), self._for_uid_map,
-                                               self.profile.FrameOfReferenceUID)
-            if new_value:
-                ds.FrameOfReferenceUID = new_value
+            for_uid = self.apply_uid_mapping(str(ds.FrameOfReferenceUID), self._for_uid_map,
+                                             self.profile.FrameOfReferenceUID)
+            if for_uid:
+                ds.FrameOfReferenceUID = for_uid
             else:
                 del ds.FrameOfReferenceUID
 
