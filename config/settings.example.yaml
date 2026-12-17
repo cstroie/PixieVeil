@@ -4,7 +4,19 @@
 dicom_server:
   ae_title: "PIXIEVEIL"
   port: 4070
-  ip: "0.0.0.0"
+  ip: "0.0.0.0"              # address to listen on; 0.0.0.0 = every interface
+  # Who may send. Leave both empty and any host on the network can push data
+  # in (a warning is logged at start). Also firewall the port to the modalities.
+  #allowed_calling_aets: ["CT_EMOTION16"]
+  #allowed_peers: ["10.20.30.0/24", "10.20.31.7"]
+  #require_called_aet: false  # true: reject associations not addressed to ae_title
+  # DICOM TLS (PS3.15 Annex B). ca_file + require_client_cert authenticate
+  # the modality by certificate.
+  #tls:
+  #  cert_file: config/dicom-tls.crt
+  #  key_file: config/dicom-tls.key
+  #  ca_file: config/modalities-ca.crt
+  #  require_client_cert: false
 
 # Storage Settings
 storage:

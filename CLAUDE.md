@@ -176,7 +176,7 @@ Single asyncio event loop. All blocking I/O (nnUNet inference, ZIP, file I/O) us
 |------|---------|
 | `pixieveil.py` | Entry point |
 | `pixieveil/config/settings.py` | Loads/validates `config/settings.yaml` via pydantic |
-| `pixieveil/dicom_server/server.py` | DICOM SCP (C-ECHO + C-STORE). Supported storage SOP classes (`SUPPORTED_STORAGE_SOP_CLASSES`, also listed on `/about`): CT, MR, Secondary Capture, X-Ray Radiation Dose SR (RDSR) — anything else is refused at association negotiation, not received-then-filtered |
+| `pixieveil/dicom_server/server.py` | DICOM SCP (C-ECHO + C-STORE). Supported storage SOP classes (`SUPPORTED_STORAGE_SOP_CLASSES`, also listed on `/about`): CT, MR, Secondary Capture, X-Ray Radiation Dose SR (RDSR) — anything else is refused at association negotiation, not received-then-filtered. Binds `dicom_server.ip`; `allowed_calling_aets` (pynetdicom `require_calling_aet`), `allowed_peers` (IPs/CIDRs, refused in the `EVT_REQUESTED` handler), `require_called_aet`, optional `tls` (cert/key, `ca_file` + `require_client_cert` for mutual TLS); warns at start when neither allow-list is set. `tests/test_dicom_server_access.py` drives the real `start()` on 127.0.0.1 |
 | `pixieveil/dicom_server/handlers.py` | C-STORE event handler |
 | `pixieveil/processing/anonymizer.py` | Profile-based field transforms (PSEUDO/PSEUDOUID/NEWUID/CLEAR/KEEP) + a profile `RemoveTags` list deleted outright as the final pass (the `rhythm` profile uses it to satisfy RHYTHM's GDPR-strict validator); widened overlay/curve/waveform stripping |
 | `pixieveil/processing/series_filter.py` | Modality, image-type, and regex include/exclude filtering |

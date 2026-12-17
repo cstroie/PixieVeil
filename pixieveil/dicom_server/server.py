@@ -9,8 +9,10 @@ Classes:
 """
 
 import asyncio
+import ipaddress
 import logging
 import socket
+import ssl
 
 import pynetdicom
 from pynetdicom import AE, evt
@@ -77,7 +79,19 @@ class DicomServer:
         self.settings = settings
         self.storage_manager = storage_manager
         self.ae = None
-        self.ae_port = settings.dicom_server.get("port", 11112)
+        cfg = settings.dicom_server
+        self.ae_port = cfg.get("port", 11112)
+        # "" / "0.0.0.0" = every interface (the old, unconditional behaviour)
+        ip = str(cfg.get("ip", "") or "")
+        self.ae_ip = "" if ip == "0.0.0.0" else ip
+        # Access control: only these calling AE titles / peer addresses may
+        # associate. Empty = anyone on the network (warned at start).
+        self.allowed_calling_aets: list[str] = [
+            str(a).strip() for a in (cfg.get("allowed_calling_aets") or []) if str(a).strip()]
+        self.allowed_peers = [ipaddress.ip_network(str(n), strict=False)
+                              for n in (cfg.get("allowed_peers") or [])]
+        self.require_called_aet = bool(cfg.get("require_called_aet", False))
+        self.tls: dict = cfg.get("tls") or {}
         self.server_task = None
         self.c_store_handler = CStoreSCPHandler(settings, storage_manager)
 
@@ -99,7 +113,7 @@ class DicomServer:
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind(('', self.ae_port))
+            probe.bind((self.ae_ip, self.ae_port))
         except OSError as e:
             probe.close()
             logger.error(f"DICOM server cannot bind to port {self.ae_port} — address already in use: {e}")
@@ -109,6 +123,14 @@ class DicomServer:
 
         self.ae = AE(ae_title=self.settings.dicom_server["ae_title"])
         self.ae.port = self.ae_port
+        if self.allowed_calling_aets:
+            self.ae.require_calling_aet = self.allowed_calling_aets
+        self.ae.require_called_aet = self.require_called_aet
+        if not self.allowed_calling_aets and not self.allowed_peers:
+            logger.warning(
+                "DICOM server accepts associations from any host and AE title — set "
+                "dicom_server.allowed_calling_aets and/or allowed_peers to restrict it")
+        self._ssl_context = self._build_ssl_context()
 
         # Add supported contexts
         self.ae.add_supported_context(Verification)
@@ -117,6 +139,7 @@ class DicomServer:
 
         # Register event handlers using proper API
         handlers = [
+            (evt.EVT_REQUESTED, self.handle_requested),
             (evt.EVT_C_ECHO, self.handle_echo),
             (evt.EVT_C_STORE, self.handle_c_store)
         ]
@@ -143,12 +166,51 @@ class DicomServer:
             Exception: If the server fails to start
         """
         try:
-            logger.info(f"DICOM server running on port {self.ae_port}")
-            self.ae.start_server(('', self.ae_port), evt_handlers=handlers)
+            logger.info("DICOM server running on %s:%d%s", self.ae_ip or "*", self.ae_port,
+                        " (TLS)" if self._ssl_context else "")
+            self.ae.start_server((self.ae_ip, self.ae_port), evt_handlers=handlers,
+                                 ssl_context=self._ssl_context)
             logger.info("DICOM server stopped")
         except Exception as e:
             logger.error(f"Failed to start DICOM server: {e}")
             raise
+
+    def _build_ssl_context(self) -> ssl.SSLContext | None:
+        """DICOM TLS (PS3.15 Annex B) when ``dicom_server.tls`` names a
+        certificate and key; ``ca_file`` + ``require_client_cert`` add mutual
+        authentication of the modality."""
+        if not self.tls.get("cert_file"):
+            return None
+        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(self.tls["cert_file"], self.tls.get("key_file"))
+        if self.tls.get("ca_file"):
+            ctx.load_verify_locations(self.tls["ca_file"])
+        ctx.verify_mode = (ssl.CERT_REQUIRED if self.tls.get("require_client_cert")
+                           else ssl.CERT_NONE)
+        return ctx
+
+    def peer_allowed(self, address: str) -> bool:
+        if not self.allowed_peers:
+            return True
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return False
+        return any(ip in net for net in self.allowed_peers)
+
+    def handle_requested(self, event):
+        """EVT_REQUESTED: reject an association from a peer address outside
+        ``allowed_peers`` before any negotiation (calling AE titles are
+        enforced by pynetdicom through ``require_calling_aet``)."""
+        address = event.assoc.requestor.address
+        if not self.peer_allowed(address):
+            primitive = getattr(event.assoc.requestor, "primitive", None)
+            calling = getattr(primitive, "calling_ae_title", "") or ""
+            logger.warning("Rejected DICOM association from %s (AE %s): not in allowed_peers",
+                           address, str(calling).strip() or "?")
+            # rejected-permanent, service-user, no-reason-given
+            event.assoc.acse.send_reject(0x01, 0x01, 0x01)
 
     async def stop(self):
         """
