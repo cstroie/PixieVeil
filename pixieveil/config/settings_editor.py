@@ -30,6 +30,8 @@ from typing import Any
 
 import yaml
 
+from pixieveil.net import insecure_url_reason
+
 logger = logging.getLogger(__name__)
 
 KEEP_BACKUPS = 10
@@ -243,7 +245,10 @@ def validate_value(f: Field, value: Any) -> Any:
             raise ValueError("is not a valid single-line value")
         if f.kind == "url":
             if not re.match(r"^https?://[^\s/]+", value):
-                raise ValueError("must start with http:// or https://")
+                raise ValueError("must start with https://")
+            reason = insecure_url_reason(value)
+            if reason:
+                raise ValueError(reason)
             value = value.rstrip("/")
         return value
     if f.kind == "aetitle":

@@ -17,6 +17,8 @@ from typing import Optional
 
 from pixieveil.config import Settings
 
+from pixieveil.net import insecure_url_reason
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,6 +52,10 @@ class RemoteStorage:
         # Mirrors DicomStorage.enabled so callers can check configuration up
         # front instead of relying on upload_file's tri-state None return.
         self.enabled: bool = bool(self.base_url)
+        insecure = insecure_url_reason(self.base_url)
+        if insecure:
+            logger.error("HTTP export disabled: base_url %s", insecure)
+            self.enabled = False
 
     async def upload_file(self, file_path: Path, remote_path: str) -> Optional[bool]:
         """

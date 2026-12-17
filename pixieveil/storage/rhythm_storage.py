@@ -39,6 +39,8 @@ import aiohttp
 from pixieveil.config import Settings
 from pixieveil.processing import protocol_catalog
 
+from pixieveil.net import insecure_url_reason
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHUNK_SIZE = 10 * 1024 * 1024  # 10 MiB, matches RHYTHM's init default
@@ -95,6 +97,10 @@ class RhythmStorage:
         # A usable config needs all three: where to send, how to authenticate,
         # and the site code that every manifest item is stamped with.
         self.enabled: bool = bool(self.base_url and self.auth_token and self.site_code)
+        insecure = insecure_url_reason(self.base_url)
+        if insecure:
+            logger.error("RHYTHM export disabled: base_url %s", insecure)
+            self.enabled = False
 
         # Scanners & protocols catalog (local protocol key -> RHYTHM
         # CTProtocol UUID, plus matching data the exam extractor uses).
@@ -464,6 +470,7 @@ async def fetch_all(base_url: str, auth_token: str, path: str, *,
     """GET every page of a RHYTHM list endpoint (``count``/``next``/``results``,
     or a plain list). ``next`` is followed only on *base_url*'s own host so a
     response can't steer the token elsewhere. Raises :class:`RhythmApiError`."""
+    _require_secure(base_url)
     base = base_url.rstrip("/")
     host = urlparse(base).netloc
     sep = "&" if "?" in path else "?"
@@ -557,8 +564,16 @@ LOGIN_PATH = "/api/v1/auth/login/"
 VERIFY_2FA_PATH = "/api/v1/auth/verify-2fa/"
 
 
+def _require_secure(base_url: str) -> None:
+    """Refuse to send a token or password to a non-HTTPS RHYTHM."""
+    reason = insecure_url_reason(base_url)
+    if reason:
+        raise RhythmApiError(None, f"RHYTHM base URL {reason}")
+
+
 async def _auth_post(base_url: str, path: str, payload: dict, jar: aiohttp.CookieJar,
                      timeout_s: float) -> dict[str, Any]:
+    _require_secure(base_url)
     url = f"{base_url.rstrip('/')}{path}"
     try:
         async with aiohttp.ClientSession(
@@ -626,6 +641,7 @@ async def fetch_choices(base_url: str, auth_token: str) -> list[dict]:
 
 async def _send_json(method: str, base_url: str, auth_token: str, path: str,
                      payload: dict | None = None, timeout_s: float = 20.0) -> tuple[int, Any]:
+    _require_secure(base_url)
     url = f"{base_url.rstrip('/')}{path}"
     headers = {"Authorization": f"Bearer {auth_token}"}
     try:

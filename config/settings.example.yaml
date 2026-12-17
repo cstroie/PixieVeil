@@ -54,7 +54,7 @@ storage:
   #remote_storage:
   #  # HTTP ZIP upload
   #  http:
-  #    base_url: "https://your-storage-server"
+  #    base_url: "https://your-storage-server"   # https only (http:// just for localhost)
   #    auth_token: "your-bearer-token"
   #  # DICOM C-STORE (send individual .dcm files to a DICOM node / PACS)
   #  dicom:
@@ -70,7 +70,7 @@ storage:
   #  # that RHYTHM rejects) and a per-study image_quality set on the
   #  # /studies page before a study can be sent.
   #  rhythm:
-  #    base_url: "https://rhythm.your-domain"
+  #    base_url: "https://rhythm.your-domain"    # https only (http:// just for localhost)
   #    auth_token: "rhythm-upload-token"   # `manage.py create_upload_token`, NOT a login
   #    site_code: "S014"                   # assigned by RHYTHM per institution — read
   #                                        # it off your RHYTHM profile, from the admin,

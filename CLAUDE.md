@@ -267,6 +267,8 @@ Single asyncio event loop. All blocking I/O (nnUNet inference, ZIP, file I/O) us
 
 **Response headers / CSP** — `Dashboard._security_headers_middleware` (outermost, before `_auth_middleware`) mints a per-request `csp_nonce`, and `shell.render(nonce=…)` stamps it on every `<script>` of a served template, so the CSP is `script-src 'self' 'nonce-…'` (styles stay `'unsafe-inline'`). **No inline event handlers** (`onclick=` etc.) in templates or JS-built markup — use delegated listeners (`data-seg-pick`, `data-select-on-focus`); `tests/test_dashboard_security_headers.py` greps for them. Also X-Frame-Options DENY, nosniff, Referrer-Policy, `Cache-Control: no-store` on `/api/*`, HSTS when `secure_cookies`. `start()` warns when bound off-loopback without `secure_cookies`.
 
+**HTTPS only outbound** — `pixieveil/net.insecure_url_reason()` refuses non-HTTPS URLs (plain `http://` only for a loopback host). `/settings` rejects such a RHYTHM URL, `RhythmStorage`/`RemoteStorage` disable themselves (logged) when the config has one, and the module-level RHYTHM calls (`fetch_all`, `_auth_post`, `_send_json`) raise `RhythmApiError` before opening a session.
+
 **Thread safety** — `StorageManager.lock` is an `RLock`. `inc_counter()` / `set_counter()` / `get_counter()` take it themselves (defacing and export workers call them from `asyncio.to_thread`), so use those; acquire `self.lock` yourself only when touching `self.counters` directly or grouping several updates. `_process_study` tasks are kept in `_study_tasks` (the event loop only holds weak references).
 
 ## Configuration
