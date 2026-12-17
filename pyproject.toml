@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pixieveil"
-version = "0.1.0"
+version = "0.2.0"
 description = "DICOM anonymization server"
 authors = [
     {name = "Costin Stroie", email = "costinstroie@eridu.eu.org"}
